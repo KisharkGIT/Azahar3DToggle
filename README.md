@@ -1,0 +1,81 @@
+# Azahar 3D Toggle
+
+A tiny Android app for the AYN Thor that flips Azahar between two setups with one button:
+
+| | Azahar 3D | Azahar 2D |
+|---|---|---|
+| Render Stereoscopic 3D (`render_3d_which_display`) | On, Secondary Display Only (`3`) | Off (`0`) |
+| Swap Screens (`swap_screen`) | `true` | `false` |
+| Stereoscopic 3D Mode (`render_3d`) | Side by Side Full Width (`2`) | unchanged |
+| Disable Right Eye Render | `false` | unchanged |
+| Depth (`factor_3d`) | the app's 3D depth slider (0–255) | unchanged |
+| Secondary Display Layout | Opposite Screen (`4`) | unchanged |
+| Landscape Screen Layout | Single Screen (`1`) | unchanged |
+
+It edits `config/config.ini` inside your Azahar user folder and leaves every other line alone.
+Values were checked against Azahar 2127.1's source.
+
+![3D active](docs/v11-1-3d-depth.png)
+
+## Updates
+
+The app checks this repo's latest GitHub Release when you open it. When a newer version exists,
+a green **Update to vX.Y available** bar appears; press it and Android asks you to confirm the
+install. The first time, Android asks you to allow "Azahar 3D Toggle" to install unknown apps.
+
+## Releasing a new version
+
+1. Bump `versionCode` and `versionName` in `version.properties`.
+2. Push to `main`.
+
+`.github/workflows/release.yml` builds the APK with `build.sh` and publishes a release tagged
+`v<versionName>`. Pushes that don't change the version just build (no new release).
+
+Every build is signed with uber-apk-signer's built-in debug key, so each release installs over the
+previous one. (That key is public, which is fine for a personal sideloaded tool.)
+
+## Build locally
+
+`build.sh` uses the Android SDK's tools directly (aapt2, javac, d8) plus uber-apk-signer:
+
+```
+SIGNER_JAR=/path/to/uber-apk-signer.jar ./build.sh
+```
+
+The Gradle files are there so the project opens in Android Studio for editing. An APK built by
+Android Studio is signed with your own debug key, so uninstall the release version before
+installing it.
+
+## Install on the Thor
+
+Download the APK from the latest Release, open it, and allow installs from that source when
+Android asks. After that, updates come through the app.
+
+## Use
+
+1. **Close Azahar first** (swipe it away in Recents). Azahar keeps settings in memory while open.
+2. Open **Azahar 3D Toggle** (from iiSU or the app drawer).
+3. First time only: it asks for your Azahar folder. Pick the one shown in
+   Azahar > Options > Select User Folder, then tap "Use this folder".
+4. Set the **3D depth** with the slider (left/right on the D-pad), or press the number to type
+   a value from 0 to 255. It's saved to Azahar right away.
+5. Press **Azahar 3D** or **Azahar 2D** (D-pad + A, or touch). B exits.
+
+With **Auto-open: ON**, the app then opens Azahar for you:
+- 3D: on the Thor's **lower screen**, so the glasses get the 3D top screen automatically.
+  The first time, if more than one extra screen is connected, it asks which one is the
+  lower screen and remembers it.
+- 2D: on the top screen as usual.
+
+Turn that option off if you'd rather launch games from iiSU.
+
+## Notes
+
+- Games with their own **Application Settings** for these options won't follow the switch;
+  the app warns you how many there are.
+- If the Thor's per-app **Screen Launch** setting for Azahar is fixed to Top or Bottom, it may
+  override where this app opens Azahar. Set it to **Auto** if Azahar opens on the wrong screen.
+- If the buttons don't control Azahar after it opens on the lower screen, tap the lower screen
+  once (the Thor's controls follow the last screen you touched).
+- Before the first change the app saves a copy of your original config inside its own storage
+  (`config-original.ini`) plus a copy from before each switch.
