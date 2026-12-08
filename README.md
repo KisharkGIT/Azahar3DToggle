@@ -69,6 +69,12 @@ With **Auto-open: ON**, the app then opens Azahar for you:
 
 Turn that option off if you'd rather launch games from iiSU.
 
+## Azahar 3D+
+
+If [Azahar 3D+](https://github.com/KisharkGIT/azahar/tree/3d-plus) (Azahar with Toggle 3D /
+3D depth hotkeys) is installed, the toggle opens it instead of official Azahar. Both share the same
+user folder, so settings and saves are the same.
+
 ## Notes
 
 - Games with their own **Application Settings** for these options won't follow the switch;

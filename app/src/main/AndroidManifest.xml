@@ -8,6 +8,7 @@
 
     <!-- Lets this app see and open Azahar (Android hides other apps by default). -->
     <queries>
+        <package android:name="org.azahar_emu.azahar.plus3d" />
         <package android:name="org.azahar_emu.azahar" />
         <package android:name="io.github.lime3ds.android" />
     </queries>

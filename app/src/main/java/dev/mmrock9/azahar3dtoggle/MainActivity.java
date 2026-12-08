@@ -50,7 +50,9 @@ import java.util.List;
  */
 public class MainActivity extends Activity {
 
+    /** Tried in order: the Azahar 3D+ mod first, then official Azahar. */
     private static final String[] AZAHAR_PACKAGES = {
+            "org.azahar_emu.azahar.plus3d", // Azahar 3D+ (3D toggle/depth hotkeys)
             "org.azahar_emu.azahar",     // GitHub "vanilla" build
             "io.github.lime3ds.android"  // Google Play build
     };
