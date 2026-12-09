@@ -84,6 +84,20 @@ public class MainActivity extends Activity {
     private static final int REQ_PICK_FOLDER = 1;
     private static final int REQ_PICK_GAMES = 2;
     private static final int REQ_PICK_SOUNDS = 3;
+    private static final int REQ_PICK_GAME_SOUND = 4;
+    private static final String KEY_MENU_SOUNDS = "menu_sounds";
+    private static final String KEY_PERF_PRESET = "perf_preset";
+    private static final String KEY_SORT = "sort_order"; // 0 recently played, 1 A-Z
+    private static final String KEY_NOW_PLAYING = "now_playing_uri";
+    private static final String KEY_LAST_DEPTH_WRITTEN = "last_depth_written";
+    private static final String[] PRESET_NAMES = {"Performance", "Balanced", "Quality"};
+    private static final int[][] PRESET_RES = {{2, 3}, {3, 4}, {4, 5}}; // {glasses, Thor 2D}
+    private static final String PAGE_GLASSES = "Glasses";
+    private static final String PAGE_PERF = "Performance";
+    private static final String PAGE_GAMES = "Games and folders";
+    private static final String PAGE_SCREENS = "Screens";
+    private static final String PAGE_SOUNDS = "Sounds";
+    private static final String PAGE_ABOUT = "About and updates";
     private static final String KEY_SOUNDS = "selection_sounds";
     private static final String KEY_SOUNDS_FOLDER = "sounds_folder";
     private static final long SOUND_DELAY_MS = 350;
@@ -147,6 +161,11 @@ public class MainActivity extends Activity {
     private boolean ignoreSeek;
     private boolean depthSavePending;
     private boolean showingSettings;
+    private String settingsPage;          // null: the list of categories
+    private ScrollView settingsScroll;
+    private int settingsScrollY;
+    private UiSounds uiSounds;
+    private GameLibrary.Game pendingSoundGame;
     private boolean showingSetup;
     private int setupStep;
     private static final String KEY_SETUP_DONE = "setup_done";
@@ -213,6 +232,7 @@ public class MainActivity extends Activity {
         buildUi();
         handleInstallStatus(getIntent());
         forgetThorSwitch();
+        uiSounds = new UiSounds(this);
         if (!prefs.getBoolean(KEY_SETUP_DONE, false)) {
             showingSetup = true;
             setupStep = 0;
@@ -279,6 +299,17 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (showingSettings && settingsPage != null && !showingSetup) {
+            settingsPage = null;
+            settingsScrollY = 0;
+            blip(UiSounds.BACK);
+            buildUi();
+            return;
+        }
+        if (!showingSettings && !showingSetup && grid == null && nowPlayingFromPrefs() != null) {
+            leaveNowPlaying();
+            return;
+        }
         if (showingSetup) {
             if (setupStep > 0) {
                 setupStep--;
@@ -294,7 +325,22 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (uiSounds != null) uiSounds.release();
+    }
+
+    private void blip(int kind) {
+        if (uiSounds != null && prefs.getBoolean(KEY_MENU_SOUNDS, true)) uiSounds.play(kind);
+    }
+
+    @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_BUTTON_Y && !showingSettings && !showingSetup
+                && games != null && selectedPos >= 0 && selectedPos < games.size() && grid != null) {
+            openGameMenu(games.get(selectedPos));
+            return true;
+        }
         if (keyCode == KeyEvent.KEYCODE_BUTTON_START || keyCode == KeyEvent.KEYCODE_MENU) {
             if (showingSetup) return true;
             showSettings(!showingSettings);
@@ -316,13 +362,21 @@ public class MainActivity extends Activity {
     }
 
     private void showSettings(boolean show) {
+        if (show != showingSettings) blip(show ? UiSounds.OPEN : UiSounds.BACK);
         showingSettings = show;
+        settingsPage = null;
+        settingsScrollY = 0;
         buildUi();
         refresh();
         if (show) refreshOverrideCount();
     }
 
     private View buildHome() {
+        grid = null;
+        selName = null;
+        selPublisher = null;
+        startButton = null;
+        emptyBox = null;
         Configuration cfg = getResources().getConfiguration();
         boolean wide = cfg.screenWidthDp >= cfg.screenHeightDp * 1.25f;
 
@@ -399,6 +453,10 @@ public class MainActivity extends Activity {
         bar.addView(cog, up);
         root.addView(bar, matchWrap());
 
+        GameLibrary.Game playing = nowPlayingGame();
+        if (playing != null) {
+            buildNowPlaying(root, playing);
+        } else {
         // The selected game's name, shown above the icons like on a 3DS
         LinearLayout info = new LinearLayout(this);
         info.setOrientation(LinearLayout.HORIZONTAL);
@@ -415,6 +473,14 @@ public class MainActivity extends Activity {
         selPublisher.setSingleLine(true);
         names.addView(selPublisher, matchWrap());
         info.addView(names, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView sort = smallButton(prefs.getInt(KEY_SORT, 0) == 0 ? "Sort: Recent" : "Sort: A–Z");
+        sort.setMinWidth(dp(110));
+        sort.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { chooseSort(); }
+        });
+        LinearLayout.LayoutParams sl = wrap();
+        sl.setMargins(0, 0, dp(8), 0);
+        info.addView(sort, sl);
         startButton = smallButton("Start  (A)");
         startButton.setTextColor(BG);
         startButton.setTypeface(Typeface.DEFAULT_BOLD);
@@ -453,6 +519,7 @@ public class MainActivity extends Activity {
             @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
                 if (position == selectedPos) return;
                 selectGame(position, false);
+                blip(UiSounds.MOVE);
                 playSelectSound();
             }
             @Override public void onNothingSelected(AdapterView<?> parent) {}
@@ -463,11 +530,19 @@ public class MainActivity extends Activity {
                 // Like a 3DS: the first tap picks the game, the second opens it. A opens right away.
                 if (grid.isInTouchMode() && position != selectedPos) {
                     selectGame(position, false);
+                    blip(UiSounds.MOVE);
                     playSelectSound();
                 } else {
                     selectGame(position, false);
                     launchGame(adapter.getItem(position));
                 }
+            }
+        });
+        grid.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
+            @Override public boolean onItemLongClick(AdapterView<?> parent, View view, int position, long id) {
+                selectGame(position, false);
+                openGameMenu(adapter.getItem(position));
+                return true;
             }
         });
         content.addView(grid, new FrameLayout.LayoutParams(
@@ -491,6 +566,7 @@ public class MainActivity extends Activity {
 
         // Depth (works while a game is running, with the Cycle Layouts hotkey)
         root.addView(depthRow(), matchWrap());
+        }
 
         TextView status = text("", 13, SUBTEXT, false);
         status.setGravity(Gravity.CENTER);
@@ -503,8 +579,7 @@ public class MainActivity extends Activity {
     }
 
     private View buildSettings() {
-        Configuration cfg = getResources().getConfiguration();
-        boolean wide = cfg.screenWidthDp >= cfg.screenHeightDp * 1.25f;
+        versionLine = null;
         int gap = dp(6);
 
         LinearLayout root = new LinearLayout(this);
@@ -514,35 +589,24 @@ public class MainActivity extends Activity {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        TextView back = smallButton("‹ Games");
+        TextView back = smallButton(settingsPage == null ? "‹ Games" : "‹ Settings");
         back.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { showSettings(false); }
-        });
-        bar.addView(back, wrap());
-        TextView title = text("Settings", 22, TEXT, true);
-        title.setPadding(dp(14), 0, dp(8), 0);
-        bar.addView(title, wrap());
-        versionLine = text("", 13, SUBTEXT, false);
-        versionLine.setPadding(dp(10), dp(6), dp(10), dp(6));
-        versionLine.setFocusable(true);
-        versionLine.setClickable(true);
-        versionLine.setBackground(focusOnlyBackground());
-        versionLine.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
-                manualCheck = true;
-                checkForUpdate(true);
+                if (settingsPage == null) {
+                    showSettings(false);
+                } else {
+                    settingsPage = null;
+                    settingsScrollY = 0;
+                    blip(UiSounds.BACK);
+                    buildUi();
+                }
             }
         });
-        bar.addView(versionLine, wrap());
+        bar.addView(back, wrap());
+        TextView title = text(settingsPage == null ? "Settings" : settingsPage, 22, TEXT, true);
+        title.setPadding(dp(14), 0, dp(8), 0);
+        bar.addView(title, wrap());
         root.addView(bar, matchWrap());
-
-        TextView again = smallButton("Run Getting started again (sets up everything step by step)");
-        again.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { startSetup(); }
-        });
-        LinearLayout.LayoutParams ag = matchWrap();
-        ag.setMargins(gap, gap, gap, 0);
-        root.addView(again, ag);
 
         TextView update = smallButton("");
         update.setTextColor(BG);
@@ -557,151 +621,21 @@ public class MainActivity extends Activity {
         up.setMargins(gap, gap, gap, 0);
         root.addView(update, up);
 
-        // Glasses picture: 3D or flat
-        root.addView(section("Glasses picture"), matchWrap());
-        LinearLayout stereoRow = new LinearLayout(this);
-        stereoRow.setOrientation(LinearLayout.HORIZONTAL);
-        stereoOn = optionCard(Preview.STEREO, "3D", "Glasses in 3D mode (double-press R1)");
-        stereoOff = optionCard(Preview.FLAT, "Flat", "No 3D effect, glasses in normal mode");
-        stereoOn.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { setGlassesChoice(KEY_STEREO, 1); }
-        });
-        stereoOff.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { setGlassesChoice(KEY_STEREO, 0); }
-        });
-        addPair(stereoRow, stereoOn, stereoOff, wide);
-        root.addView(stereoRow, matchWrap());
-
-        // Glasses layout: top screen only, or both screens
-        root.addView(section("Layout (glasses, and the Thor's top screen in 2D)"), matchWrap());
-        LinearLayout layoutRow = new LinearLayout(this);
-        layoutRow.setOrientation(LinearLayout.HORIZONTAL);
-        layoutFull = optionCard(Preview.FULL, "Full Screen", "Only the top screen");
-        layoutBoth = optionCard(Preview.BOTH, "Both Screens", "Big top screen, small bottom screen");
-        layoutFull.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                setGlassesChoice(KEY_GLASSES_LAYOUT, AzaharConfig.GLASSES_FULL);
-            }
-        });
-        layoutBoth.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                setGlassesChoice(KEY_GLASSES_LAYOUT, AzaharConfig.GLASSES_BOTH);
-            }
-        });
-        addPair(layoutRow, layoutFull, layoutBoth, wide);
-        root.addView(layoutRow, matchWrap());
-
-        // Depth and resolution
-        root.addView(section("3D depth"), matchWrap());
-        root.addView(depthRow(), matchWrap());
-        refreshKeyButton = smallButton("");
-        refreshKeyButton.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { refreshKeyMenu(); }
-        });
-        LinearLayout.LayoutParams rk = matchWrap();
-        rk.setMargins(gap, gap, gap, 0);
-        root.addView(refreshKeyButton, rk);
-        returnControlsButton = smallButton("");
-        returnControlsButton.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                boolean now = !prefs.getBoolean(KEY_RETURN_CONTROLS, true);
-                prefs.edit().putBoolean(KEY_RETURN_CONTROLS, now).apply();
-                refreshButtons();
-            }
-        });
-        LinearLayout.LayoutParams rc = matchWrap();
-        rc.setMargins(gap, gap, gap, 0);
-        root.addView(returnControlsButton, rc);
-
-        root.addView(section("Resolution"), matchWrap());
-        LinearLayout resRow = new LinearLayout(this);
-        resRow.setOrientation(LinearLayout.HORIZONTAL);
-        res3dButton = smallButton("");
-        res3dButton.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { chooseResolution(true); }
-        });
-        res2dButton = smallButton("");
-        res2dButton.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { chooseResolution(false); }
-        });
-        addPair(resRow, res3dButton, res2dButton, true);
-        root.addView(resRow, matchWrap());
-
-        // Folders
-        root.addView(section("Folders"), matchWrap());
-        gameFoldersBox = new LinearLayout(this);
-        gameFoldersBox.setOrientation(LinearLayout.VERTICAL);
-        root.addView(gameFoldersBox, matchWrap());
-        LinearLayout folderRow = new LinearLayout(this);
-        folderRow.setOrientation(LinearLayout.HORIZONTAL);
-        TextView addGames = smallButton("+ Add games folder");
-        addGames.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { pickGamesFolder(); }
-        });
-        folderButton = smallButton("");
-        folderButton.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { pickFolder(); }
-        });
-        addPair(folderRow, addGames, folderButton, true);
-        root.addView(folderRow, matchWrap());
-
-        // Sounds
-        root.addView(section("Sounds"), matchWrap());
-        LinearLayout soundRow = new LinearLayout(this);
-        soundsButton = smallButton("");
-        soundsButton.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                boolean now = !prefs.getBoolean(KEY_SOUNDS, true);
-                prefs.edit().putBoolean(KEY_SOUNDS, now).apply();
-                if (!now) stopSound();
-                refreshButtons();
-            }
-        });
-        soundsFolderButton = smallButton("");
-        soundsFolderButton.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { soundsFolderMenu(); }
-        });
-        addPair(soundRow, soundsButton, soundsFolderButton, true);
-        root.addView(soundRow, matchWrap());
-
-        // Screens and Azahar
-        root.addView(section("Screens and Azahar"), matchWrap());
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        lowerButton = smallButton("");
-        lowerButton.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { chooseLowerScreen(null, true); }
-        });
-        TextView openNow = smallButton("Open Azahar");
-        openNow.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { openAzahar(); }
-        });
-        addPair(row, lowerButton, openNow, true);
-        root.addView(row, matchWrap());
-
-        fixAtLaunchButton = smallButton("");
-        fixAtLaunchButton.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                boolean now = !prefs.getBoolean(KEY_FIX_AT_LAUNCH, true);
-                prefs.edit().putBoolean(KEY_FIX_AT_LAUNCH, now).apply();
-                refreshButtons();
-            }
-        });
-        LinearLayout.LayoutParams fl = matchWrap();
-        fl.setMargins(gap, gap, gap, 0);
-        root.addView(fixAtLaunchButton, fl);
-
-        fixGamesButton = smallButton("");
-        fixGamesButton.setTextColor(BG);
-        fixGamesButton.setTypeface(Typeface.DEFAULT_BOLD);
-        fixGamesButton.setBackground(cardBackgroundFilled(WARN));
-        fixGamesButton.setVisibility(View.GONE);
-        fixGamesButton.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { confirmFixGames(); }
-        });
-        LinearLayout.LayoutParams fp = matchWrap();
-        fp.setMargins(gap, gap, gap, 0);
-        root.addView(fixGamesButton, fp);
+        if (settingsPage == null) {
+            buildSettingsList(root);
+        } else if (PAGE_GLASSES.equals(settingsPage)) {
+            buildGlassesPage(root);
+        } else if (PAGE_PERF.equals(settingsPage)) {
+            buildPerformancePage(root);
+        } else if (PAGE_GAMES.equals(settingsPage)) {
+            buildGamesPage(root);
+        } else if (PAGE_SCREENS.equals(settingsPage)) {
+            buildScreensPage(root);
+        } else if (PAGE_SOUNDS.equals(settingsPage)) {
+            buildSoundsPage(root);
+        } else {
+            buildAboutPage(root);
+        }
 
         TextView status = text("", 13, SUBTEXT, false);
         status.setGravity(Gravity.CENTER);
@@ -709,12 +643,783 @@ public class MainActivity extends Activity {
         statusLines.add(status);
         root.addView(status, matchWrap());
 
-        ScrollView scroll = new ScrollView(this);
+        final ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(BG);
         scroll.addView(root, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        settingsScroll = scroll;
+        final int y = settingsScrollY;
+        if (y > 0) {
+            scroll.post(new Runnable() {
+                @Override public void run() { scroll.scrollTo(0, y); }
+            });
+        }
         return scroll;
+    }
+
+    private void buildSettingsList(LinearLayout root) {
+        boolean stereo = prefs.getInt(KEY_STEREO, 1) == 1;
+        boolean both = prefs.getInt(KEY_GLASSES_LAYOUT, AzaharConfig.GLASSES_FULL) == AzaharConfig.GLASSES_BOTH;
+        int key = prefs.getInt(KEY_REFRESH_KEY, -1);
+        int preset = prefs.getInt(KEY_PERF_PRESET, -1);
+        String lower = prefs.getString(KEY_LOWER_NAME, null);
+        int n = games == null ? 0 : games.size();
+        int folders = gameFolders().size();
+
+        root.addView(categoryTile(new GlassesIcon(this), PAGE_GLASSES,
+                (stereo ? "3D" : "Flat") + " · " + (both ? "Both Screens" : "Full Screen")
+                        + " · depth " + prefs.getInt(KEY_DEPTH, DEFAULT_DEPTH) + "%"
+                        + " · refresh " + (key > 0 ? keyName(key).split(" ")[0] : "not set"), PAGE_GLASSES));
+        root.addView(categoryTile(glyph("▲"), PAGE_PERF,
+                (preset >= 0 ? PRESET_NAMES[preset] : "Custom")
+                        + " · glasses " + Screens.resolutionLabel(prefs.getInt(KEY_RES_3D, DEFAULT_RES_3D))
+                        + " · 2D " + Screens.resolutionLabel(prefs.getInt(KEY_RES_2D, DEFAULT_RES_2D)), PAGE_PERF));
+        root.addView(categoryTile(glyph("▦"), PAGE_GAMES,
+                n + (n == 1 ? " game" : " games") + " · " + folders + (folders == 1 ? " folder" : " folders")
+                        + " · Azahar folder " + (hasFolderAccess() ? "set" : "not set"), PAGE_GAMES));
+        root.addView(categoryTile(glyph("◫"), PAGE_SCREENS,
+                "Lower screen: " + (lower == null ? "Auto" : lower), PAGE_SCREENS));
+        root.addView(categoryTile(glyph("♪"), PAGE_SOUNDS,
+                "Menu sounds " + (prefs.getBoolean(KEY_MENU_SOUNDS, true) ? "on" : "off")
+                        + " · game sounds " + (prefs.getBoolean(KEY_SOUNDS, true) ? "on" : "off"), PAGE_SOUNDS));
+        root.addView(categoryTile(glyph("i"), PAGE_ABOUT,
+                "v" + installedVersion() + (updateCheckNote.isEmpty() ? "" : " · " + updateCheckNote)
+                        + " · Getting started", PAGE_ABOUT));
+    }
+
+    private TextView glyph(String g) {
+        TextView t = text(g, 22, ACCENT_3D, true);
+        t.setGravity(Gravity.CENTER);
+        return t;
+    }
+
+    /** A row on the Settings list: icon, name, a summary of what's set, and a chevron. */
+    private View categoryTile(View icon, String titleText, String summary, final String page) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setFocusable(true);
+        card.setClickable(true);
+        card.setPadding(dp(12), dp(12), dp(14), dp(12));
+        card.setBackground(cardBackground(BORDER, 1));
+        if (icon instanceof GlassesIcon) ((GlassesIcon) icon).setColor(ACCENT_3D);
+        card.addView(icon, new LinearLayout.LayoutParams(dp(52), dp(36)));
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(10), 0, dp(8), 0);
+        col.addView(text(titleText, 17, TEXT, true), wrap());
+        TextView sum = text(summary, 13, SUBTEXT, false);
+        col.addView(sum, wrap());
+        card.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        card.addView(text("›", 24, SUBTEXT, true), wrap());
+        card.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                settingsPage = page;
+                settingsScrollY = 0;
+                blip(UiSounds.OPEN);
+                buildUi();
+                if (PAGE_GAMES.equals(page)) refreshOverrideCount();
+            }
+        });
+        LinearLayout.LayoutParams lp = matchWrap();
+        lp.setMargins(dp(6), dp(5), dp(6), dp(5));
+        card.setLayoutParams(lp);
+        return card;
+    }
+
+    private void addRow(LinearLayout root, View v) {
+        LinearLayout.LayoutParams lp = matchWrap();
+        lp.setMargins(dp(6), dp(6), dp(6), 0);
+        root.addView(v, lp);
+    }
+
+    private TextView toggleButton(String label, final String key, final boolean def) {
+        final boolean on = prefs.getBoolean(key, def);
+        TextView b = smallButton(label + ": " + (on ? "ON" : "OFF"));
+        b.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                prefs.edit().putBoolean(key, !on).apply();
+                if (KEY_SOUNDS.equals(key) && on) stopSound();
+                blip(UiSounds.MOVE);
+                refreshButtons();
+            }
+        });
+        return b;
+    }
+
+    private void buildGlassesPage(LinearLayout root) {
+        boolean wide = getResources().getConfiguration().screenWidthDp
+                >= getResources().getConfiguration().screenHeightDp * 1.25f;
+        boolean stereo = prefs.getInt(KEY_STEREO, 1) == 1;
+        boolean both = prefs.getInt(KEY_GLASSES_LAYOUT, AzaharConfig.GLASSES_FULL) == AzaharConfig.GLASSES_BOTH;
+
+        root.addView(section("Picture"), matchWrap());
+        LinearLayout stereoRow = new LinearLayout(this);
+        View on = optionCard(Preview.STEREO, "3D", "Glasses in 3D mode (double-press R1)");
+        View off = optionCard(Preview.FLAT, "Flat", "No 3D effect, glasses in normal mode");
+        on.setBackground(cardBackground(stereo ? ACCENT_3D : BORDER, stereo ? 3 : 2));
+        off.setBackground(cardBackground(!stereo ? ACCENT_3D : BORDER, !stereo ? 3 : 2));
+        on.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { setGlassesChoice(KEY_STEREO, 1); }
+        });
+        off.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { setGlassesChoice(KEY_STEREO, 0); }
+        });
+        addPair(stereoRow, on, off, wide);
+        root.addView(stereoRow, matchWrap());
+
+        root.addView(section("Default layout (glasses, and the Thor's top screen in 2D)"), matchWrap());
+        LinearLayout layoutRow = new LinearLayout(this);
+        View full = optionCard(Preview.FULL, "Full Screen", "Only the top screen");
+        View two = optionCard(Preview.BOTH, "Both Screens", "Big top screen, small bottom screen");
+        full.setBackground(cardBackground(!both ? ACCENT_3D : BORDER, !both ? 3 : 2));
+        two.setBackground(cardBackground(both ? ACCENT_3D : BORDER, both ? 3 : 2));
+        full.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { setGlassesChoice(KEY_GLASSES_LAYOUT, AzaharConfig.GLASSES_FULL); }
+        });
+        two.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { setGlassesChoice(KEY_GLASSES_LAYOUT, AzaharConfig.GLASSES_BOTH); }
+        });
+        addPair(layoutRow, full, two, wide);
+        root.addView(layoutRow, matchWrap());
+
+        root.addView(section("Default 3D depth"), matchWrap());
+        root.addView(depthRow(), matchWrap());
+        root.addView(setupText("Games can have their own depth and layout: hold a game (or press Y on it)."), matchWrap());
+
+        root.addView(section("Refresh button"), matchWrap());
+        int key = prefs.getInt(KEY_REFRESH_KEY, -1);
+        TextView refresh = smallButton(key > 0
+                ? "Refresh button (glasses only): " + keyName(key)
+                  + "\nMove the depth slider, then press " + keyName(key) + " in the game to apply it"
+                : "Refresh button (glasses only): not set\nPick a button that applies the depth slider mid-game");
+        refresh.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { refreshKeyMenu(); }
+        });
+        addRow(root, refresh);
+        addRow(root, toggleButton("Give the controls back to the game after moving the slider",
+                KEY_RETURN_CONTROLS, true));
+    }
+
+    private void buildPerformancePage(LinearLayout root) {
+        boolean wide = getResources().getConfiguration().screenWidthDp
+                >= getResources().getConfiguration().screenHeightDp * 1.25f;
+        int preset = prefs.getInt(KEY_PERF_PRESET, -1);
+        root.addView(section("Preset"), matchWrap());
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        String[] desc = {"Smoothest. Glasses 2x, Thor 3x", "Glasses 3x, Thor 4x", "Sharpest. Glasses 4x, Thor 5x"};
+        for (int i = 0; i < PRESET_NAMES.length; i++) {
+            final int which = i;
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setGravity(Gravity.CENTER);
+            card.setFocusable(true);
+            card.setClickable(true);
+            card.setPadding(dp(10), dp(14), dp(10), dp(14));
+            card.addView(text(PRESET_NAMES[i], 17, TEXT, true), wrap());
+            TextView d = text(desc[i], 12, SUBTEXT, false);
+            d.setGravity(Gravity.CENTER);
+            card.addView(d, wrap());
+            boolean sel = preset == i;
+            card.setBackground(cardBackground(sel ? ACCENT_3D : BORDER, sel ? 3 : 2));
+            card.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { applyPreset(which); }
+            });
+            LinearLayout.LayoutParams lp = wide
+                    ? new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                    : matchWrap();
+            lp.setMargins(dp(6), dp(3), dp(6), dp(3));
+            row.addView(card, lp);
+        }
+        root.addView(row, matchWrap());
+
+        root.addView(section("Resolution (picking one makes the preset Custom)"), matchWrap());
+        LinearLayout resRow = new LinearLayout(this);
+        TextView r3 = smallButton("Glasses: " + Screens.resolutionLabel(prefs.getInt(KEY_RES_3D, DEFAULT_RES_3D)));
+        r3.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { chooseResolution(true); }
+        });
+        TextView r2 = smallButton("Thor 2D: " + Screens.resolutionLabel(prefs.getInt(KEY_RES_2D, DEFAULT_RES_2D)));
+        r2.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { chooseResolution(false); }
+        });
+        addPair(resRow, r3, r2, true);
+        root.addView(resRow, matchWrap());
+
+        root.addView(section("In-game"), matchWrap());
+        AzaharConfig cfg = readConfig();
+        final boolean fps = cfg != null && "true".equalsIgnoreCase(
+                String.valueOf(cfg.get(AzaharConfig.LAYOUT, "performance_overlay_enable")).trim());
+        TextView fpsButton = smallButton("Show FPS while playing: " + (fps ? "ON" : "OFF"));
+        fpsButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { setFpsCounter(!fps); }
+        });
+        addRow(root, fpsButton);
+    }
+
+    private void buildGamesPage(LinearLayout root) {
+        root.addView(section("Games folders"), matchWrap());
+        for (final Uri folder : gameFolders()) {
+            TextView row = smallButton(prettyFolder(folder) + "   (remove)");
+            row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { confirmRemoveFolder(folder); }
+            });
+            addRow(root, row);
+        }
+        LinearLayout r = new LinearLayout(this);
+        TextView add = smallButton("+ Add games folder");
+        add.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { pickGamesFolder(); }
+        });
+        TextView look = smallButton("Look for games again");
+        look.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                scanning = false;
+                rescan();
+                status("Looking for games…", SUBTEXT);
+            }
+        });
+        addPair(r, add, look, true);
+        root.addView(r, matchWrap());
+
+        root.addView(section("Azahar"), matchWrap());
+        Uri tree = treeUri();
+        TextView folder = smallButton("Azahar folder: " + (tree == null ? "Not set" : prettyFolder(tree)));
+        folder.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { pickFolder(); }
+        });
+        addRow(root, folder);
+        addRow(root, toggleButton("Ignore each game's own screen settings in Azahar when starting",
+                KEY_FIX_AT_LAUNCH, true));
+        if (overrideCount > 0) {
+            TextView fix = smallButton("Make " + overrideCount + (overrideCount == 1 ? " game" : " games")
+                    + " follow 2D/glasses everywhere (they have their own screen settings in Azahar)");
+            fix.setTextColor(BG);
+            fix.setTypeface(Typeface.DEFAULT_BOLD);
+            fix.setBackground(cardBackgroundFilled(WARN));
+            fix.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { confirmFixGames(); }
+            });
+            addRow(root, fix);
+        }
+    }
+
+    private void buildScreensPage(LinearLayout root) {
+        String lower = prefs.getString(KEY_LOWER_NAME, null);
+        TextView pick = smallButton("Lower screen: " + (lower == null ? "Auto" : lower));
+        pick.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { chooseLowerScreen(null, true); }
+        });
+        addRow(root, pick);
+        TextView open = smallButton("Open Azahar");
+        open.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openAzahar(); }
+        });
+        addRow(root, open);
+        root.addView(setupText("\nFor glasses play:\n"
+                + "  •  Thor Settings > Video Output > \"Turn off handheld console's screen\" must be OFF.\n"
+                + "  •  AYN menu > Focus Mode on Auto works: the app hands the controls back to the game "
+                + "after you use the depth slider."), matchWrap());
+    }
+
+    private void buildSoundsPage(LinearLayout root) {
+        addRow(root, toggleButton("Menu sounds", KEY_MENU_SOUNDS, true));
+        int total = games == null ? 0 : games.size();
+        int jingles = 0;
+        int named = 0;
+        if (games != null) {
+            for (GameLibrary.Game g : games) {
+                if (g.soundPath != null) jingles++;
+                if (g.iconPath != null) named++;
+            }
+        }
+        addRow(root, toggleButton("Play a game's sound when the cursor rests on it", KEY_SOUNDS, true));
+        String found = "Game jingles found in the game files: " + jingles + " of " + total;
+        if (total > 0 && jingles == 0 && named == 0) {
+            found += " (these games can't be read: encrypted or compressed)";
+        }
+        root.addView(setupText(found + "\nTo pick a sound for one game, hold it (or press Y) > Sound."), matchWrap());
+        String sf = prefs.getString(KEY_SOUNDS_FOLDER, null);
+        TextView folder = smallButton(sf == null
+                ? "Sounds folder: none"
+                : "Sounds folder: " + prettyFolder(Uri.parse(sf)) + " (" + folderSounds.size() + " sounds)");
+        folder.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { soundsFolderMenu(); }
+        });
+        addRow(root, folder);
+    }
+
+    private void buildAboutPage(LinearLayout root) {
+        versionLine = smallButton("");
+        versionLine.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                manualCheck = true;
+                checkForUpdate(true);
+            }
+        });
+        addRow(root, versionLine);
+        showUpdateState();
+        TextView again = smallButton("Run Getting started again (sets up everything step by step)");
+        again.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { startSetup(); }
+        });
+        addRow(root, again);
+        root.addView(setupText("\nTap the version to check for updates. Updates install from GitHub "
+                + "(KisharkGIT/Azahar3DToggle)."), matchWrap());
+    }
+
+    // ---- performance ---------------------------------------------------------------------
+
+    private void applyPreset(int p) {
+        prefs.edit()
+                .putInt(KEY_PERF_PRESET, p)
+                .putInt(KEY_RES_3D, PRESET_RES[p][0])
+                .putInt(KEY_RES_2D, PRESET_RES[p][1])
+                .apply();
+        blip(UiSounds.MOVE);
+        if (hasFolderAccess()) {
+            try {
+                ContentResolver cr = getContentResolver();
+                Uri ini = SafFiles.findConfigIni(cr, treeUri());
+                if (ini != null) {
+                    String before = SafFiles.read(cr, ini);
+                    AzaharConfig cfg = new AzaharConfig(before);
+                    AzaharConfig.Mode m = cfg.mode();
+                    if (m == AzaharConfig.Mode.MODE_3D) cfg.setResolution(PRESET_RES[p][0]);
+                    if (m == AzaharConfig.Mode.MODE_2D) cfg.setResolution(PRESET_RES[p][1]);
+                    // Compile shaders in the background (less stutter) except on Quality.
+                    cfg.set(AzaharConfig.RENDERER, "async_shader_compilation", p == 2 ? "false" : "true");
+                    String after = cfg.toText();
+                    if (!after.equals(before)) {
+                        backup(before);
+                        SafFiles.write(cr, ini, after);
+                    }
+                }
+            } catch (Exception e) {
+                status("Couldn't save it to Azahar: " + e.getMessage(), BAD);
+            }
+        }
+        status(PRESET_NAMES[p] + " preset. Used from the next game you start.", GOOD);
+        refreshButtons();
+    }
+
+    private void setFpsCounter(boolean on) {
+        if (!hasFolderAccess()) {
+            status("First choose your Azahar folder (Games and folders).", WARN);
+            return;
+        }
+        try {
+            ContentResolver cr = getContentResolver();
+            Uri ini = SafFiles.findConfigIni(cr, treeUri());
+            if (ini == null) return;
+            String before = SafFiles.read(cr, ini);
+            AzaharConfig cfg = new AzaharConfig(before);
+            cfg.set(AzaharConfig.LAYOUT, "performance_overlay_enable", on ? "true" : "false");
+            if (on) cfg.set(AzaharConfig.LAYOUT, "performance_overlay_show_fps", "true");
+            backup(before);
+            SafFiles.write(cr, ini, cfg.toText());
+            status("FPS counter " + (on ? "on" : "off") + ". Shows from the next game you start.", GOOD);
+        } catch (Exception e) {
+            status("Couldn't save it to Azahar: " + e.getMessage(), BAD);
+        }
+        blip(UiSounds.MOVE);
+        refreshButtons();
+    }
+
+    // ---- sorting and "now playing" ---------------------------------------------------------
+
+    private void chooseSort() {
+        blip(UiSounds.OPEN);
+        String[] items = {"Recently played", "A–Z"};
+        new AlertDialog.Builder(this)
+                .setTitle("Sort games")
+                .setSingleChoiceItems(items, prefs.getInt(KEY_SORT, 0), new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        d.dismiss();
+                        prefs.edit().putInt(KEY_SORT, which).apply();
+                        blip(UiSounds.MOVE);
+                        buildUi();
+                    }
+                })
+                .show();
+    }
+
+    private void sortGames() {
+        if (games == null) return;
+        final boolean recent = prefs.getInt(KEY_SORT, 0) == 0;
+        final Map<String, Long> played = new HashMap<>();
+        if (recent) {
+            for (GameLibrary.Game g : games) played.put(g.uri, GameProfiles.lastPlayed(this, g));
+        }
+        java.util.Collections.sort(games, new java.util.Comparator<GameLibrary.Game>() {
+            @Override public int compare(GameLibrary.Game a, GameLibrary.Game b) {
+                if (recent) {
+                    int c = Long.compare(played.get(b.uri), played.get(a.uri));
+                    if (c != 0) return c;
+                }
+                return a.name.compareToIgnoreCase(b.name);
+            }
+        });
+    }
+
+    /** The glasses game started from here that may still be running (no file reads). */
+    private GameLibrary.Game nowPlayingFromPrefs() {
+        if (!prefs.getBoolean(KEY_GAME_ON_LOWER, false) || games == null) return null;
+        String uri = prefs.getString(KEY_NOW_PLAYING, null);
+        if (uri == null) return null;
+        for (GameLibrary.Game g : games) {
+            if (g.uri.equals(uri)) return g;
+        }
+        return null;
+    }
+
+    private GameLibrary.Game nowPlayingGame() {
+        GameLibrary.Game g = nowPlayingFromPrefs();
+        if (g == null || currentMode() != AzaharConfig.Mode.MODE_3D) return null;
+        return g;
+    }
+
+    private void leaveNowPlaying() {
+        prefs.edit().remove(KEY_NOW_PLAYING).apply();
+        blip(UiSounds.BACK);
+        buildUi();
+        refresh();
+    }
+
+    /** While a glasses game runs: just that game, big, and the depth slider. No distractions. */
+    private void buildNowPlaying(LinearLayout root, final GameLibrary.Game g) {
+        int[] col = gameColors(g);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER);
+
+        GameTile tile = new GameTile(this);
+        tile.setGame(icon(g), g.name);
+        box.addView(tile, new LinearLayout.LayoutParams(dp(170), dp(170)));
+        TextView label = text("NOW PLAYING", 13, col[0], true);
+        label.setLetterSpacing(0.15f);
+        label.setPadding(0, dp(6), 0, dp(2));
+        box.addView(label, wrap());
+        TextView name = text(g.name, 26, TEXT, true);
+        name.setGravity(Gravity.CENTER);
+        box.addView(name, wrap());
+        if (g.publisher != null && !g.publisher.isEmpty()) box.addView(text(g.publisher, 14, SUBTEXT, false), wrap());
+        int key = prefs.getInt(KEY_REFRESH_KEY, -1);
+        GameProfiles.Profile prof = GameProfiles.get(this, g);
+        TextView hint = text((prof.depth != null ? "This game has its own depth. " : "")
+                + "Move the slider, then press " + (key > 0 ? keyName(key) : "your refresh button")
+                + " in the game to apply it.", 13, SUBTEXT, false);
+        hint.setGravity(Gravity.CENTER);
+        hint.setPadding(dp(20), dp(10), dp(20), dp(4));
+        box.addView(hint, wrap());
+        root.addView(box, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        root.addView(depthRow(), matchWrap());
+
+        LinearLayout buttons = new LinearLayout(this);
+        TextView backToGames = smallButton("‹ Back to games");
+        backToGames.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { leaveNowPlaying(); }
+        });
+        TextView close = smallButton("Close game");
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("Close " + g.name + "?")
+                        .setMessage("This closes Azahar. Save your game first.")
+                        .setPositiveButton("Close it", new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface d, int w) {
+                                closeAzahar();
+                                prefs.edit().putBoolean(KEY_GAME_ON_LOWER, false).apply();
+                                leaveNowPlaying();
+                                status(g.name + " closed.", SUBTEXT);
+                            }
+                        })
+                        .setNegativeButton("Cancel", null)
+                        .show();
+            }
+        });
+        addPair(buttons, backToGames, close, true);
+        LinearLayout.LayoutParams bp = matchWrap();
+        bp.setMargins(0, dp(6), 0, 0);
+        root.addView(buttons, bp);
+    }
+
+    // ---- per-game menu (hold a game, or Y) ---------------------------------------------------
+
+    private final Map<String, int[]> colorCache = new HashMap<>();
+
+    /** The icon's two most prominent colours (the app's colours when there's no icon). */
+    private int[] gameColors(GameLibrary.Game g) {
+        int[] c = colorCache.get(g.uri);
+        if (c != null) return c;
+        Bitmap b = icon(g);
+        if (b != null) {
+            int[] px = new int[b.getWidth() * b.getHeight()];
+            b.getPixels(px, 0, b.getWidth(), 0, 0, b.getWidth(), b.getHeight());
+            c = Palette.dominant(px);
+        }
+        if (c == null) c = new int[] {ACCENT_3D, ACCENT_2D};
+        colorCache.put(g.uri, c);
+        return c;
+    }
+
+    private TextView chip(String label, boolean selected, int color, View.OnClickListener click) {
+        TextView t = text(label, 14, selected ? Palette.textOn(color) : TEXT, selected);
+        t.setGravity(Gravity.CENTER);
+        t.setFocusable(true);
+        t.setClickable(true);
+        t.setPadding(dp(10), dp(9), dp(10), dp(9));
+        StateListDrawable s = new StateListDrawable();
+        s.addState(new int[] {android.R.attr.state_focused},
+                shape(selected ? color : CARD_PRESSED, 0xFFFFFFFF, 3));
+        s.addState(new int[] {}, shape(selected ? color : CARD, selected ? color : BORDER, selected ? 2 : 1));
+        t.setBackground(s);
+        t.setOnClickListener(click);
+        return t;
+    }
+
+    private LinearLayout chipRow(TextView... chips) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        for (TextView c : chips) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            lp.setMargins(dp(3), dp(3), dp(3), dp(3));
+            row.addView(c, lp);
+        }
+        return row;
+    }
+
+    private void openGameMenu(final GameLibrary.Game g) {
+        stopSound();
+        blip(UiSounds.OPEN);
+        final int[] col = gameColors(g);
+        final android.app.Dialog dialog = new android.app.Dialog(this);
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+        final LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(16), dp(16), dp(14));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(BG);
+        bg.setCornerRadius(dp(20));
+        bg.setStroke(dp(2), col[0]);
+        box.setBackground(bg);
+
+        final Runnable[] render = new Runnable[1];
+        render[0] = new Runnable() {
+            @Override public void run() {
+                box.removeAllViews();
+                final GameProfiles.Profile p = GameProfiles.get(MainActivity.this, g);
+                final int c1 = col[0];
+                final int c2 = col[1];
+
+                // Header in the icon's colours
+                LinearLayout head = new LinearLayout(MainActivity.this);
+                head.setOrientation(LinearLayout.HORIZONTAL);
+                head.setGravity(Gravity.CENTER_VERTICAL);
+                head.setPadding(dp(8), dp(8), dp(14), dp(8));
+                GradientDrawable hg = new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, new int[] {c1, c2});
+                hg.setCornerRadius(dp(14));
+                head.setBackground(hg);
+                GameTile tile = new GameTile(MainActivity.this);
+                tile.setGame(icon(g), g.name);
+                head.addView(tile, new LinearLayout.LayoutParams(dp(78), dp(78)));
+                LinearLayout names = new LinearLayout(MainActivity.this);
+                names.setOrientation(LinearLayout.VERTICAL);
+                names.setPadding(dp(8), 0, 0, 0);
+                TextView t = text(g.name, 18, Palette.textOn(c1), true);
+                names.addView(t, wrap());
+                if (g.publisher != null && !g.publisher.isEmpty()) {
+                    TextView pub = text(g.publisher, 13, Palette.textOn(c1), false);
+                    pub.setAlpha(0.8f);
+                    names.addView(pub, wrap());
+                }
+                head.addView(names, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                box.addView(head, matchWrap());
+
+                // Depth
+                TextView ds = section("3D depth");
+                ds.setTextColor(c1);
+                box.addView(ds, matchWrap());
+                final int def = prefs.getInt(KEY_DEPTH, DEFAULT_DEPTH);
+                box.addView(chipRow(
+                        chip("Default (" + def + "%)", p.depth == null, c1, new View.OnClickListener() {
+                            @Override public void onClick(View v) {
+                                p.depth = null;
+                                GameProfiles.put(MainActivity.this, g, p);
+                                blip(UiSounds.MOVE);
+                                render[0].run();
+                            }
+                        }),
+                        chip(p.depth == null ? "Custom" : "Custom (" + p.depth + "%)", p.depth != null, c1,
+                                new View.OnClickListener() {
+                                    @Override public void onClick(View v) {
+                                        if (p.depth == null) p.depth = def;
+                                        GameProfiles.put(MainActivity.this, g, p);
+                                        blip(UiSounds.MOVE);
+                                        render[0].run();
+                                    }
+                                })), matchWrap());
+                if (p.depth != null) {
+                    LinearLayout sr = new LinearLayout(MainActivity.this);
+                    sr.setGravity(Gravity.CENTER_VERTICAL);
+                    final SeekBar sb = new SeekBar(MainActivity.this);
+                    sb.setMax(AzaharConfig.DEPTH_MAX);
+                    sb.setKeyProgressIncrement(5);
+                    sb.setProgress(p.depth);
+                    sb.setProgressTintList(ColorStateList.valueOf(c1));
+                    sb.setThumbTintList(ColorStateList.valueOf(c1));
+                    sb.setProgressBackgroundTintList(ColorStateList.valueOf(BORDER));
+                    sb.setPadding(dp(14), dp(10), dp(14), dp(10));
+                    sb.setBackground(focusOnlyBackground());
+                    final TextView val = text(p.depth + "%", 16, TEXT, true);
+                    val.setMinWidth(dp(60));
+                    val.setGravity(Gravity.CENTER);
+                    sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                        @Override public void onProgressChanged(SeekBar s, int v, boolean u) { val.setText(v + "%"); }
+                        @Override public void onStartTrackingTouch(SeekBar s) {}
+                        @Override public void onStopTrackingTouch(SeekBar s) {
+                            p.depth = s.getProgress();
+                            GameProfiles.put(MainActivity.this, g, p);
+                            if (g.uri.equals(prefs.getString(KEY_NOW_PLAYING, null))) saveDepth(p.depth);
+                        }
+                    });
+                    sr.addView(sb, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                    sr.addView(val, wrap());
+                    box.addView(sr, matchWrap());
+                }
+
+                // Layout
+                TextView ls = section("Screen layout");
+                ls.setTextColor(c1);
+                box.addView(ls, matchWrap());
+                boolean defBoth = prefs.getInt(KEY_GLASSES_LAYOUT, AzaharConfig.GLASSES_FULL) == AzaharConfig.GLASSES_BOTH;
+                box.addView(chipRow(
+                        chip("Default (" + (defBoth ? "Both" : "Full") + ")", p.layout == null, c2, layoutClick(g, p, null, render)),
+                        chip("Full Screen", p.layout != null && p.layout == AzaharConfig.GLASSES_FULL, c2,
+                                layoutClick(g, p, AzaharConfig.GLASSES_FULL, render)),
+                        chip("Both Screens", p.layout != null && p.layout == AzaharConfig.GLASSES_BOTH, c2,
+                                layoutClick(g, p, AzaharConfig.GLASSES_BOTH, render))), matchWrap());
+
+                // Sound
+                TextView ss = section("Sound when the cursor is on it");
+                ss.setTextColor(c1);
+                box.addView(ss, matchWrap());
+                boolean custom = p.sound != null && !GameProfiles.SOUND_NONE.equals(p.sound);
+                box.addView(chipRow(
+                        chip(g.soundPath != null ? "Game's jingle" : "Game's jingle (none found)", p.sound == null, c2,
+                                new View.OnClickListener() {
+                                    @Override public void onClick(View v) {
+                                        p.sound = null;
+                                        GameProfiles.put(MainActivity.this, g, p);
+                                        blip(UiSounds.MOVE);
+                                        render[0].run();
+                                    }
+                                }),
+                        chip(custom ? "Sound file ✓" : "Sound file…", custom, c2, new View.OnClickListener() {
+                            @Override public void onClick(View v) {
+                                pendingSoundGame = g;
+                                dialog.dismiss();
+                                Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                                i.addCategory(Intent.CATEGORY_OPENABLE);
+                                i.setType("audio/*");
+                                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                                try {
+                                    startActivityForResult(i, REQ_PICK_GAME_SOUND);
+                                } catch (Exception e) {
+                                    status("No file picker found: " + e.getMessage(), BAD);
+                                }
+                            }
+                        }),
+                        chip("No sound", GameProfiles.SOUND_NONE.equals(p.sound), c2, new View.OnClickListener() {
+                            @Override public void onClick(View v) {
+                                p.sound = GameProfiles.SOUND_NONE;
+                                GameProfiles.put(MainActivity.this, g, p);
+                                stopSound();
+                                blip(UiSounds.MOVE);
+                                render[0].run();
+                            }
+                        })), matchWrap());
+                if (custom) {
+                    TextView file = text("    " + soundName(Uri.parse(p.sound)), 13, SUBTEXT, false);
+                    box.addView(file, matchWrap());
+                }
+
+                // Footer
+                LinearLayout foot = new LinearLayout(MainActivity.this);
+                TextView play = smallButton("▶  Play sound");
+                play.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { playSoundFor(g); }
+                });
+                TextView reset = smallButton("Reset to defaults");
+                reset.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        GameProfiles.put(MainActivity.this, g, new GameProfiles.Profile());
+                        blip(UiSounds.BACK);
+                        render[0].run();
+                    }
+                });
+                TextView done = smallButton("Done");
+                done.setTextColor(Palette.textOn(c1));
+                done.setTypeface(Typeface.DEFAULT_BOLD);
+                done.setBackground(cardBackgroundFilled(c1));
+                done.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { dialog.dismiss(); }
+                });
+                done.setFocusedByDefault(true);
+                for (TextView b : new TextView[] {play, reset, done}) {
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                    lp.setMargins(dp(3), dp(12), dp(3), 0);
+                    foot.addView(b, lp);
+                }
+                box.addView(foot, matchWrap());
+            }
+        };
+        render[0].run();
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(box);
+        dialog.setContentView(scroll);
+        dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override public void onDismiss(DialogInterface d) {
+                stopSound();
+                if (pendingSoundGame == null) blip(UiSounds.BACK);
+            }
+        });
+        dialog.show();
+        android.view.Window w = dialog.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new ColorDrawable(0x00000000));
+            int width = Math.min(dp(600), (int) (getResources().getDisplayMetrics().widthPixels * 0.92f));
+            w.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
+        }
+    }
+
+    private View.OnClickListener layoutClick(final GameLibrary.Game g, final GameProfiles.Profile p,
+                                             final Integer layout, final Runnable[] render) {
+        return new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                p.layout = layout;
+                GameProfiles.put(MainActivity.this, g, p);
+                blip(UiSounds.MOVE);
+                render[0].run();
+            }
+        };
+    }
+
+    /** A sound file's display name. */
+    private String soundName(Uri uri) {
+        try (android.database.Cursor c = getContentResolver().query(uri,
+                new String[] {android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) return c.getString(0);
+        } catch (Exception ignored) {
+        }
+        String last = uri.getLastPathSegment();
+        return last == null ? "sound file" : last;
     }
 
     // ---- Getting started ----------------------------------------------------------------------
@@ -1032,10 +1737,11 @@ public class MainActivity extends Activity {
             case 7: {
                 body.addView(setupTitle("7. Game sounds"));
                 final boolean on = prefs.getBoolean(KEY_SOUNDS, true);
-                body.addView(setupText("Like the 3DS menu, selecting a game can play its jingle (read from the "
-                        + "game file). You can also point to a folder of your own sound files, like the ones "
-                        + "you set up for iiSU: a file named after the game plays instead."));
-                TextView toggle = smallButton("Sound when a game is selected: " + (on ? "ON" : "OFF"));
+                body.addView(setupText("Like the 3DS menu, resting the cursor on a game can play its jingle (read "
+                        + "from the game file). You can also pick a sound file for any game: hold the game (or "
+                        + "press Y) > Sound. A folder of sounds named after your games works too."));
+                addSetupButton(body, toggleButton("Menu sounds (bubbly pops)", KEY_MENU_SOUNDS, true));
+                TextView toggle = smallButton("Play a game's sound when the cursor rests on it: " + (on ? "ON" : "OFF"));
                 toggle.setOnClickListener(new View.OnClickListener() {
                     @Override public void onClick(View v) {
                         prefs.edit().putBoolean(KEY_SOUNDS, !on).apply();
@@ -1312,13 +2018,26 @@ public class MainActivity extends Activity {
         AzaharConfig cfg = readConfig();
         AzaharConfig.Mode mode = cfg == null ? null : cfg.mode();
 
-        // Depth: Azahar's own value wins when it's set (it may have been changed inside Azahar).
-        int depth = prefs.getInt(KEY_DEPTH, DEFAULT_DEPTH);
+        // Depth: the playing game's own depth if it has one, otherwise the default. If Azahar's
+        // value differs from what this app last wrote, it was changed inside Azahar: adopt it.
+        GameLibrary.Game np = nowPlayingFromPrefs();
+        GameProfiles.Profile npProf = np == null ? null : GameProfiles.get(this, np);
+        boolean perGame = npProf != null && npProf.depth != null;
+        int depth = perGame ? npProf.depth : prefs.getInt(KEY_DEPTH, DEFAULT_DEPTH);
         if (cfg != null && cfg.get(AzaharConfig.RENDERER, AzaharConfig.DEPTH) != null
                 && !cfg.get(AzaharConfig.RENDERER, AzaharConfig.DEPTH).trim().isEmpty()) {
-            depth = cfg.depth();
+            int inAzahar = cfg.depth();
+            if (inAzahar != prefs.getInt(KEY_LAST_DEPTH_WRITTEN, -1)) {
+                depth = inAzahar;
+                prefs.edit().putInt(KEY_LAST_DEPTH_WRITTEN, inAzahar).apply();
+                if (perGame) {
+                    npProf.depth = inAzahar;
+                    GameProfiles.put(this, np, npProf);
+                } else {
+                    prefs.edit().putInt(KEY_DEPTH, inAzahar).apply();
+                }
+            }
         }
-        prefs.edit().putInt(KEY_DEPTH, depth).apply();
         if (!depthSavePending) setDepthUi(depth, null);
 
         if (seg2d != null) showModeToggle(mode);
@@ -1356,6 +2075,12 @@ public class MainActivity extends Activity {
         }
     };
 
+    private final Runnable rebuildSettings = new Runnable() {
+        @Override public void run() {
+            if (showingSettings && !showingSetup) buildUi();
+        }
+    };
+
     private void refreshButtons() {
         if (showingSetup) {
             // Something changed during Getting started (a folder, a choice): redraw the step.
@@ -1364,65 +2089,10 @@ public class MainActivity extends Activity {
             return;
         }
         if (!showingSettings) return;
-        Uri tree = treeUri();
-        folderButton.setText("Azahar folder: " + (tree == null ? "Not set" : prettyFolder(tree)));
-        String lower = prefs.getString(KEY_LOWER_NAME, null);
-        lowerButton.setText("Lower screen: " + (lower == null ? "Auto" : lower));
-        res3dButton.setText("Glasses: " + Screens.resolutionLabel(prefs.getInt(KEY_RES_3D, DEFAULT_RES_3D)));
-        res2dButton.setText("Thor 2D: " + Screens.resolutionLabel(prefs.getInt(KEY_RES_2D, DEFAULT_RES_2D)));
-        int refreshKey = prefs.getInt(KEY_REFRESH_KEY, -1);
-        refreshKeyButton.setText(refreshKey > 0
-                ? "Refresh button (3D only): " + keyName(refreshKey)
-                  + "\nMove the depth slider, then press " + keyName(refreshKey) + " in the game to apply it"
-                : "Refresh button (3D only): not set\nPick a button that applies the depth slider mid-game");
-        returnControlsButton.setText("Give the controls back to the game after moving the slider: "
-                + (prefs.getBoolean(KEY_RETURN_CONTROLS, true) ? "ON" : "OFF"));
-        int total = games == null ? 0 : games.size();
-        int jingles = 0;
-        int named = 0;
-        if (games != null) {
-            for (GameLibrary.Game g : games) {
-                if (g.soundPath != null) jingles++;
-                if (g.iconPath != null) named++;
-            }
-        }
-        String found = "\nGame jingles found: " + jingles + " of " + total;
-        if (total > 0 && jingles == 0 && named == 0) {
-            found += " (these games can't be read: encrypted or compressed)";
-        }
-        soundsButton.setText("Sound when a game is selected: "
-                + (prefs.getBoolean(KEY_SOUNDS, true) ? "ON" : "OFF") + found);
-        String sf = prefs.getString(KEY_SOUNDS_FOLDER, null);
-        soundsFolderButton.setText(sf == null
-                ? "Sounds folder: none (uses each game's own 3DS jingle)"
-                : "Sounds folder: " + prettyFolder(Uri.parse(sf)) + " (" + folderSounds.size() + " sounds)");
-        fixAtLaunchButton.setText("Ignore each game's own screen settings when starting: "
-                + (prefs.getBoolean(KEY_FIX_AT_LAUNCH, true) ? "ON" : "OFF"));
-        if (overrideCount > 0) {
-            fixGamesButton.setText("Make " + overrideCount + (overrideCount == 1 ? " game" : " games")
-                    + " follow 3D/2D everywhere (they have their own screen settings)");
-            fixGamesButton.setVisibility(View.VISIBLE);
-        } else {
-            fixGamesButton.setVisibility(View.GONE);
-        }
-        boolean stereo = prefs.getInt(KEY_STEREO, 1) == 1;
-        boolean both = prefs.getInt(KEY_GLASSES_LAYOUT, AzaharConfig.GLASSES_FULL) == AzaharConfig.GLASSES_BOTH;
-        stereoOn.setBackground(cardBackground(stereo ? ACCENT_3D : BORDER, stereo ? 3 : 2));
-        stereoOff.setBackground(cardBackground(!stereo ? ACCENT_3D : BORDER, !stereo ? 3 : 2));
-        layoutFull.setBackground(cardBackground(!both ? ACCENT_3D : BORDER, !both ? 3 : 2));
-        layoutBoth.setBackground(cardBackground(both ? ACCENT_3D : BORDER, both ? 3 : 2));
-
-        gameFoldersBox.removeAllViews();
-        for (final Uri folder : gameFolders()) {
-            TextView row = smallButton("Games: " + prettyFolder(folder) + "   (remove)");
-            row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            row.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) { confirmRemoveFolder(folder); }
-            });
-            LinearLayout.LayoutParams lp = matchWrap();
-            lp.setMargins(dp(6), dp(3), dp(6), dp(3));
-            gameFoldersBox.addView(row, lp);
-        }
+        // Redraw the open settings page, keeping its scroll position.
+        if (settingsScroll != null) settingsScrollY = settingsScroll.getScrollY();
+        ui.removeCallbacks(rebuildSettings);
+        ui.post(rebuildSettings);
     }
 
     private AzaharConfig readConfig() {
@@ -1486,6 +2156,7 @@ public class MainActivity extends Activity {
     }
 
     private void showGames() {
+        sortGames();
         if (grid == null) return;
         adapter.notifyDataSetChanged();
         boolean empty = games == null || games.isEmpty();
@@ -1548,6 +2219,7 @@ public class MainActivity extends Activity {
         selectedPos = position;
         GameLibrary.Game g = games.get(position);
         selectedUri = g.uri;
+        if (selName == null || grid == null) return;
         selName.setText(g.name);
         // Just the game's name, plus its publisher when the game file has one (never the file name).
         boolean hasPublisher = g.publisher != null && !g.publisher.isEmpty();
@@ -1591,46 +2263,54 @@ public class MainActivity extends Activity {
     private final Runnable playSoon = new Runnable() {
         @Override public void run() {
             if (games == null || selectedPos < 0 || selectedPos >= games.size()) return;
-            GameLibrary.Game g = games.get(selectedPos);
-            String fromFolder = GameLibrary.findSound(folderSounds, g);
-            if (fromFolder == null && g.soundPath == null) return;
-            final MediaPlayer mp = new MediaPlayer();
-            try {
-                mp.setAudioAttributes(new AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_GAME)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build());
-                if (fromFolder != null) {
-                    mp.setDataSource(MainActivity.this, Uri.parse(fromFolder));
-                } else {
-                    mp.setDataSource(g.soundPath);
-                }
-                mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
-                    @Override public void onPrepared(MediaPlayer m) {
-                        if (player == m) m.start();
-                    }
-                });
-                mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
-                    @Override public void onCompletion(MediaPlayer m) {
-                        if (player == m) player = null;
-                        m.release();
-                    }
-                });
-                mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
-                    @Override public boolean onError(MediaPlayer m, int what, int extra) {
-                        if (player == m) player = null;
-                        m.release();
-                        return true;
-                    }
-                });
-                player = mp;
-                mp.prepareAsync();
-            } catch (Exception e) {
-                if (player == mp) player = null;
-                mp.release();
-            }
+            playSoundFor(games.get(selectedPos));
         }
     };
+
+    /** Plays a game's sound: its own pick from the hold menu, a sounds-folder match, or its jingle. */
+    private void playSoundFor(GameLibrary.Game g) {
+        stopSound();
+        GameProfiles.Profile prof = GameProfiles.get(MainActivity.this, g);
+        if (GameProfiles.SOUND_NONE.equals(prof.sound)) return;
+        String fromFolder = prof.sound != null ? prof.sound : GameLibrary.findSound(folderSounds, g);
+        if (fromFolder == null && g.soundPath == null) return;
+        final MediaPlayer mp = new MediaPlayer();
+        try {
+            mp.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_GAME)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build());
+            if (fromFolder != null) {
+                mp.setDataSource(MainActivity.this, Uri.parse(fromFolder));
+            } else {
+                mp.setDataSource(g.soundPath);
+            }
+            mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                @Override public void onPrepared(MediaPlayer m) {
+                    if (player == m) m.start();
+                }
+            });
+            mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                @Override public void onCompletion(MediaPlayer m) {
+                    if (player == m) player = null;
+                    m.release();
+                }
+            });
+            mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                @Override public boolean onError(MediaPlayer m, int what, int extra) {
+                    if (player == m) player = null;
+                    m.release();
+                    return true;
+                }
+            });
+            player = mp;
+            mp.prepareAsync();
+        } catch (Exception e) {
+            if (player == mp) player = null;
+            mp.release();
+            status("Couldn't play that sound file (" + e.getMessage() + ").", WARN);
+        }
+    }
 
     private void playSelectSound() {
         stopSound();
@@ -1785,6 +2465,7 @@ public class MainActivity extends Activity {
 
     private void launchGame(final GameLibrary.Game g) {
         stopSound();
+        blip(UiSounds.OPEN);
         if (!hasFolderAccess()) {
             status("First choose your Azahar folder (Settings ⚙ > Azahar folder).", WARN);
             showSettings(true);
@@ -1811,11 +2492,15 @@ public class MainActivity extends Activity {
         ui.removeCallbacks(saveDepthSoon);
         depthSavePending = false;
         try {
-            String problem = write2DConfig();
+            GameProfiles.Profile prof = GameProfiles.get(this, g);
+            String problem = write2DConfig(prof.layout != null ? prof.layout
+                    : prefs.getInt(KEY_GLASSES_LAYOUT, AzaharConfig.GLASSES_FULL));
             if (problem != null) {
                 status(problem, BAD);
                 return;
             }
+            GameProfiles.markPlayed(this, g);
+            prefs.edit().remove(KEY_NOW_PLAYING).apply();
             boolean fixed = false;
             if (prefs.getBoolean(KEY_FIX_AT_LAUNCH, true) && g.programId != 0) {
                 fixed = fixOneGame(getContentResolver(), treeUri(), g.programId);
@@ -1945,11 +2630,15 @@ public class MainActivity extends Activity {
         ContentResolver cr = getContentResolver();
         Uri tree = treeUri();
         try {
-            String problem = writeGlassesConfig(lower, stereo);
+            GameProfiles.Profile prof = GameProfiles.get(this, g);
+            String problem = writeGlassesConfig(lower, stereo,
+                    prof.depth != null ? prof.depth : prefs.getInt(KEY_DEPTH, DEFAULT_DEPTH),
+                    prof.layout != null ? prof.layout : prefs.getInt(KEY_GLASSES_LAYOUT, AzaharConfig.GLASSES_FULL));
             if (problem != null) {
                 status(problem, BAD);
                 return;
             }
+            GameProfiles.markPlayed(this, g);
 
             boolean fixed = false;
             if (prefs.getBoolean(KEY_FIX_AT_LAUNCH, true) && g.programId != 0) {
@@ -1965,7 +2654,12 @@ public class MainActivity extends Activity {
             opts.setLaunchDisplayId(lower.getDisplayId());
             startActivity(cover, opts.toBundle());
 
-            prefs.edit().putBoolean(KEY_GAME_ON_LOWER, true).apply();
+            prefs.edit().putBoolean(KEY_GAME_ON_LOWER, true).putString(KEY_NOW_PLAYING, g.uri).apply();
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    if (!showingSettings && !showingSetup) buildUi(); // switch to the "now playing" view
+                }
+            });
             String msg = "Starting " + g.name + " on the lower screen" + (stereo ? " in 3D" : "") + ".";
             if (fixed) msg += " (Removed its own screen settings so it follows the glasses setup.)";
             if (!prefs.getBoolean(KEY_SWAP_HINT, false)) {
@@ -1988,7 +2682,7 @@ public class MainActivity extends Activity {
      * Sets Azahar up for the glasses: top screen (or both) in the glasses, touch screen filling
      * the Thor's lower screen. Returns a problem to show, or null when it worked.
      */
-    private String writeGlassesConfig(Display lower, boolean stereo) throws Exception {
+    private String writeGlassesConfig(Display lower, boolean stereo, int depth, int layout) throws Exception {
         ContentResolver cr = getContentResolver();
         Uri tree = treeUri();
         Uri ini = SafFiles.findConfigIni(cr, tree);
@@ -2005,7 +2699,6 @@ public class MainActivity extends Activity {
                 prefs.edit().putString(KEY_ORIG_CYCLE, current).apply();
             }
         }
-        int depth = currentDepth();
         int w = prefs.getInt(KEY_LOWER_W, 1240); // AYN Thor lower screen: 1240 x 1080
         int h = prefs.getInt(KEY_LOWER_H, 1080);
         if (lower != null) {
@@ -2016,7 +2709,7 @@ public class MainActivity extends Activity {
                 prefs.edit().putInt(KEY_LOWER_W, w).putInt(KEY_LOWER_H, h).apply();
             }
         }
-        cfg.apply3D(depth, w, h, stereo, prefs.getInt(KEY_GLASSES_LAYOUT, AzaharConfig.GLASSES_FULL));
+        cfg.apply3D(depth, w, h, stereo, layout);
         cfg.setResolution(prefs.getInt(KEY_RES_3D, DEFAULT_RES_3D));
         cfg.setLayoutsToCycle(AzaharConfig.LAYOUT_CUSTOM);
         applyRefreshKey(cfg);
@@ -2025,7 +2718,7 @@ public class MainActivity extends Activity {
         if (new AzaharConfig(SafFiles.read(cr, ini)).mode() != AzaharConfig.Mode.MODE_3D) {
             return "Azahar's settings didn't save as expected. Try again.";
         }
-        prefs.edit().putInt(KEY_DEPTH, depth).apply();
+        prefs.edit().putInt(KEY_LAST_DEPTH_WRITTEN, depth).apply();
         return null;
     }
 
@@ -2199,7 +2892,9 @@ public class MainActivity extends Activity {
         depthSavePending = false;
         boolean stereo = prefs.getInt(KEY_STEREO, 1) == 1;
         try {
-            String problem = writeGlassesConfig(screenState().lower, stereo);
+            String problem = writeGlassesConfig(screenState().lower, stereo,
+                    prefs.getInt(KEY_DEPTH, DEFAULT_DEPTH),
+                    prefs.getInt(KEY_GLASSES_LAYOUT, AzaharConfig.GLASSES_FULL));
             if (problem != null) {
                 status(problem, BAD);
                 return;
@@ -2223,7 +2918,8 @@ public class MainActivity extends Activity {
         ui.removeCallbacks(saveDepthSoon);
         depthSavePending = false;
         try {
-            String problem = write2DConfig();
+            String problem = write2DConfig(prefs.getInt(KEY_GLASSES_LAYOUT, AzaharConfig.GLASSES_FULL));
+            prefs.edit().remove(KEY_NOW_PLAYING).apply();
             if (problem != null) {
                 status(problem, BAD);
                 return;
@@ -2239,14 +2935,14 @@ public class MainActivity extends Activity {
     }
 
     /** Normal Thor play settings. Returns a problem to show, or null when it worked. */
-    private String write2DConfig() throws Exception {
+    private String write2DConfig(int layout) throws Exception {
         ContentResolver cr = getContentResolver();
         Uri ini = SafFiles.findConfigIni(cr, treeUri());
         if (ini == null) return "Couldn't find Azahar's config/config.ini.";
         String before = SafFiles.read(cr, ini);
         backup(before);
         AzaharConfig cfg = new AzaharConfig(before);
-        cfg.apply2D(prefs.getInt(KEY_GLASSES_LAYOUT, AzaharConfig.GLASSES_FULL));
+        cfg.apply2D(layout);
         cfg.setResolution(prefs.getInt(KEY_RES_2D, DEFAULT_RES_2D));
         if (prefs.contains(KEY_ORIG_CYCLE)) {
             cfg.setLayoutsToCycle(prefs.getString(KEY_ORIG_CYCLE, ""));
@@ -2547,7 +3243,15 @@ public class MainActivity extends Activity {
     /** Remembers the depth and writes it to Azahar's settings file right away. */
     private void saveDepth(int depth) {
         depth = AzaharConfig.clampDepth(depth);
-        prefs.edit().putInt(KEY_DEPTH, depth).apply();
+        // While a game with its own depth is playing, the slider changes that game's depth.
+        GameLibrary.Game np = nowPlayingFromPrefs();
+        GameProfiles.Profile npProf = np == null ? null : GameProfiles.get(this, np);
+        if (npProf != null && npProf.depth != null) {
+            npProf.depth = depth;
+            GameProfiles.put(this, np, npProf);
+        } else {
+            prefs.edit().putInt(KEY_DEPTH, depth).apply();
+        }
         if (!hasFolderAccess()) {
             status("3D depth set to " + depth + "%. It's saved to Azahar once you choose the folder.", SUBTEXT);
             return;
@@ -2564,6 +3268,7 @@ public class MainActivity extends Activity {
             backup(before);
             cfg.setDepth(depth);
             SafFiles.write(cr, ini, cfg.toText());
+            prefs.edit().putInt(KEY_LAST_DEPTH_WRITTEN, depth).apply();
             boolean glasses = cfg.mode() == AzaharConfig.Mode.MODE_3D;
             status("3D depth set to " + depth + "%"
                     + (glasses ? ". Playing now? Press " + (prefs.getInt(KEY_REFRESH_KEY, -1) > 0
@@ -2601,7 +3306,7 @@ public class MainActivity extends Activity {
 
     /** Saves the choice; if that mode is active right now, writes it to Azahar too. */
     private void setModeResolution(boolean for3d, int factor) {
-        prefs.edit().putInt(for3d ? KEY_RES_3D : KEY_RES_2D, factor).apply();
+        prefs.edit().putInt(for3d ? KEY_RES_3D : KEY_RES_2D, factor).putInt(KEY_PERF_PRESET, -1).apply();
         refreshButtons();
         String label = Screens.resolutionLabel(factor);
         String which = for3d ? "Glasses" : "Thor 2D";
@@ -3099,12 +3804,34 @@ public class MainActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode != REQ_PICK_FOLDER && requestCode != REQ_PICK_GAMES
-                && requestCode != REQ_PICK_SOUNDS) return;
+                && requestCode != REQ_PICK_SOUNDS && requestCode != REQ_PICK_GAME_SOUND) return;
+        if (requestCode == REQ_PICK_GAME_SOUND && (resultCode != RESULT_OK || data == null)) {
+            GameLibrary.Game g = pendingSoundGame;
+            pendingSoundGame = null;
+            if (g != null) openGameMenu(g);
+            return;
+        }
         if (resultCode != RESULT_OK || data == null || data.getData() == null) {
             status("No folder chosen.", WARN);
             return;
         }
         Uri tree = data.getData();
+        if (requestCode == REQ_PICK_GAME_SOUND) {
+            GameLibrary.Game g = pendingSoundGame;
+            pendingSoundGame = null;
+            if (g == null) return;
+            try {
+                getContentResolver().takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception ignored) {
+                // Some pickers don't offer lasting access; it still works until the app restarts.
+            }
+            GameProfiles.Profile prof = GameProfiles.get(this, g);
+            prof.sound = tree.toString();
+            GameProfiles.put(this, g, prof);
+            status("Sound set for " + g.name + ".", GOOD);
+            openGameMenu(g);
+            return;
+        }
         if (requestCode == REQ_PICK_SOUNDS) {
             try {
                 getContentResolver().takePersistableUriPermission(tree,
