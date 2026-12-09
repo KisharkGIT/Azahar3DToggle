@@ -38,6 +38,7 @@ final class GameLibrary {
         String uri;       // document URI of the game file
         String fileName;
         String name;      // from the game, or the file name
+        String publisher; // from the game, or null
         long programId;   // 0 when unknown
         String iconPath;  // PNG in app storage, or null
         long size;
@@ -86,6 +87,8 @@ final class GameLibrary {
                 g.fileName = o.optString("file", "");
                 g.name = o.optString("name", RomInfo.nameFromFile(g.fileName));
                 g.programId = o.optLong("pid", 0);
+                g.publisher = o.has("pub") ? o.optString("pub", "") : null;
+                if (!o.has("pub")) g.size = -9; // cached by an older version: read the file again
                 g.iconPath = o.has("icon") ? o.getString("icon") : null;
                 g.size = o.optLong("size", -1);
                 g.modified = o.optLong("mod", -1);
@@ -105,6 +108,7 @@ final class GameLibrary {
                 o.put("file", g.fileName);
                 o.put("name", g.name);
                 o.put("pid", g.programId);
+                o.put("pub", g.publisher == null ? "" : g.publisher);
                 if (g.iconPath != null) o.put("icon", g.iconPath);
                 o.put("size", g.size);
                 o.put("mod", g.modified);
@@ -218,6 +222,7 @@ final class GameLibrary {
         if (info != null) {
             if (info.title != null && !info.title.isEmpty()) g.name = info.title;
             g.programId = info.programId;
+            g.publisher = info.publisher;
             if (info.icon != null) g.iconPath = saveIcon(ctx, doc.toString(), info.icon);
         }
         return g;

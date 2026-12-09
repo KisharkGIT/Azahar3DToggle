@@ -1,5 +1,6 @@
 package dev.mmrock9.azahar3dtoggle;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.ActivityOptions;
@@ -18,6 +19,10 @@ import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
+import android.graphics.LinearGradient;
+import android.graphics.Path;
+import android.graphics.Shader;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Typeface;
@@ -46,7 +51,6 @@ import android.widget.BaseAdapter;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.GridView;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -134,6 +138,7 @@ public class MainActivity extends Activity {
     private static List<GameLibrary.Game> games;
     private static long lastScan;
     private static boolean scanning;
+    private static String selectedUri;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Map<String, Bitmap> icons = new HashMap<>();
@@ -153,6 +158,12 @@ public class MainActivity extends Activity {
     private TextView subtitle;
     private GridView grid;
     private GameAdapter adapter;
+    private int selectedPos = -1;
+    private TextView selName;
+    private TextView selPublisher;
+    private TextView startButton;
+    private ValueAnimator pulse;
+    private float pulseValue;
     private LinearLayout emptyBox;
     private TextView emptyText;
     private TextView emptyButton;
@@ -219,15 +230,28 @@ public class MainActivity extends Activity {
         checkForUpdate(false);
         if (System.currentTimeMillis() - lastScan > RESCAN_INTERVAL_MS) rescan();
         if (prefs.getBoolean(KEY_THOR_LEARNING, false)) finishThorLearn();
+        startPulse();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
+        stopPulse();
         if (depthSavePending) {
             ui.removeCallbacks(saveDepthSoon);
             depthSavePending = false;
             saveDepth(pendingDepth);
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        // The cursor only breathes while this screen has the controls (like the 3DS menu).
+        if (hasFocus) {
+            startPulse();
+        } else {
+            stopPulse();
         }
     }
 
@@ -329,24 +353,69 @@ public class MainActivity extends Activity {
         bar.addView(cog, up);
         root.addView(bar, matchWrap());
 
+        // The selected game's name, shown above the icons like on a 3DS
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.HORIZONTAL);
+        info.setGravity(Gravity.CENTER_VERTICAL);
+        info.setPadding(dp(14), dp(8), dp(8), dp(8));
+        info.setBackground(shape(CARD, BORDER, 1));
+        LinearLayout names = new LinearLayout(this);
+        names.setOrientation(LinearLayout.VERTICAL);
+        selName = text("", 19, TEXT, true);
+        selName.setSingleLine(true);
+        selName.setEllipsize(TextUtils.TruncateAt.END);
+        names.addView(selName, matchWrap());
+        selPublisher = text("", 13, SUBTEXT, false);
+        selPublisher.setSingleLine(true);
+        names.addView(selPublisher, matchWrap());
+        info.addView(names, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        startButton = smallButton("Start  (A)");
+        startButton.setTextColor(BG);
+        startButton.setTypeface(Typeface.DEFAULT_BOLD);
+        startButton.setTextSize(16);
+        startButton.setMinWidth(dp(120));
+        startButton.setBackground(cardBackgroundFilled(ACCENT_3D));
+        startButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (games != null && selectedPos >= 0 && selectedPos < games.size()) {
+                    launchGame(games.get(selectedPos));
+                }
+            }
+        });
+        info.addView(startButton, wrap());
+        LinearLayout.LayoutParams ip = matchWrap();
+        ip.setMargins(0, dp(10), 0, 0);
+        root.addView(info, ip);
+
         // Games
         FrameLayout content = new FrameLayout(this);
         grid = new GridView(this);
         grid.setNumColumns(GridView.AUTO_FIT);
-        grid.setColumnWidth(dp(wide ? 150 : 130));
-        grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
-        grid.setHorizontalSpacing(dp(10));
-        grid.setVerticalSpacing(dp(10));
-        grid.setPadding(0, dp(10), 0, dp(10));
+        grid.setColumnWidth(dp(wide ? 104 : 96));
+        grid.setStretchMode(GridView.STRETCH_SPACING_UNIFORM);
+        grid.setHorizontalSpacing(dp(2));
+        grid.setVerticalSpacing(dp(2));
+        grid.setPadding(0, dp(6), 0, dp(6));
         grid.setClipToPadding(false);
-        grid.setSelector(gridSelector());
-        grid.setDrawSelectorOnTop(true);
+        grid.setSelector(new ColorDrawable(0x00000000));
         grid.setFocusable(true);
         adapter = new GameAdapter();
         grid.setAdapter(adapter);
+        grid.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                selectGame(position, false);
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent) {}
+        });
         grid.setOnItemClickListener(new AdapterView.OnItemClickListener() {
             @Override public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
-                launchGame(adapter.getItem(position));
+                // Like a 3DS: the first tap picks the game, the second opens it. A opens right away.
+                if (grid.isInTouchMode() && position != selectedPos) {
+                    selectGame(position, false);
+                } else {
+                    selectGame(position, false);
+                    launchGame(adapter.getItem(position));
+                }
             }
         });
         content.addView(grid, new FrameLayout.LayoutParams(
@@ -694,13 +763,6 @@ public class MainActivity extends Activity {
         return s;
     }
 
-    private Drawable gridSelector() {
-        StateListDrawable s = new StateListDrawable();
-        s.addState(new int[] {android.R.attr.state_pressed}, shape(0x2235C6F4, ACCENT_3D, 3));
-        s.addState(new int[] {}, shape(0x00000000, 0xFFFFFFFF, 3));
-        return s;
-    }
-
     private GradientDrawable shape(int fill, int stroke, int strokeDp) {
         GradientDrawable g = new GradientDrawable();
         g.setColor(fill);
@@ -882,10 +944,19 @@ public class MainActivity extends Activity {
         boolean empty = games == null || games.isEmpty();
         grid.setVisibility(empty ? View.GONE : View.VISIBLE);
         emptyBox.setVisibility(empty ? View.VISIBLE : View.GONE);
+        startButton.setEnabled(!empty);
+        startButton.setAlpha(empty ? 0.4f : 1f);
         if (!empty) {
+            int pos = 0;
+            for (int i = 0; i < games.size(); i++) {
+                if (games.get(i).uri.equals(selectedUri)) pos = i;
+            }
+            selectGame(pos, true);
             if (getCurrentFocus() == null) grid.requestFocus();
             return;
         }
+        selName.setText(scanning ? "Looking for games…" : "No games yet");
+        selPublisher.setText("");
         if (gameFolders().isEmpty()) {
             emptyText.setText("Add the folder where your 3DS games are.\n"
                     + "They'll show up here, and picking one starts it in 3D.");
@@ -911,40 +982,174 @@ public class MainActivity extends Activity {
         @Override
         public View getView(int position, View convertView, ViewGroup parent) {
             GameLibrary.Game g = getItem(position);
-            LinearLayout cell = new LinearLayout(MainActivity.this);
-            cell.setOrientation(LinearLayout.VERTICAL);
-            cell.setGravity(Gravity.CENTER_HORIZONTAL);
-            cell.setPadding(dp(8), dp(12), dp(8), dp(10));
-            cell.setBackground(shape(CARD, BORDER, 1));
+            GameTile tile = convertView instanceof GameTile
+                    ? (GameTile) convertView : new GameTile(MainActivity.this);
+            tile.position = position;
+            tile.setGame(icon(g), g.name);
+            tile.selected = position == selectedPos;
+            tile.pulse = pulseValue;
+            tile.setContentDescription(g.name);
+            return tile;
+        }
+    }
 
-            FrameLayout iconBox = new FrameLayout(MainActivity.this);
-            Bitmap bmp = icon(g);
-            if (bmp != null) {
-                ImageView img = new ImageView(MainActivity.this);
-                img.setImageBitmap(bmp);
-                img.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                iconBox.addView(img, new FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            } else {
-                TextView letter = text(g.name.isEmpty() ? "?" : g.name.substring(0, 1).toUpperCase(),
-                        30, TEXT, true);
-                letter.setGravity(Gravity.CENTER);
-                GradientDrawable bgShape = new GradientDrawable();
-                bgShape.setColor(BORDER);
-                bgShape.setCornerRadius(dp(12));
-                letter.setBackground(bgShape);
-                iconBox.addView(letter, new FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    /** Moves the cursor to a game and shows its name above the icons. */
+    private void selectGame(int position, boolean scrollTo) {
+        if (games == null || position < 0 || position >= games.size()) return;
+        selectedPos = position;
+        GameLibrary.Game g = games.get(position);
+        selectedUri = g.uri;
+        selName.setText(g.name);
+        String sub = g.publisher != null && !g.publisher.isEmpty() ? g.publisher : g.fileName;
+        selPublisher.setText(sub);
+        for (int i = 0; i < grid.getChildCount(); i++) {
+            View v = grid.getChildAt(i);
+            if (v instanceof GameTile) {
+                GameTile t = (GameTile) v;
+                t.selected = t.position == selectedPos;
+                t.invalidate();
             }
-            cell.addView(iconBox, new LinearLayout.LayoutParams(dp(72), dp(72)));
+        }
+        if (scrollTo && !grid.isInTouchMode()) grid.setSelection(position);
+    }
 
-            TextView name = text(g.name, 13, TEXT, true);
-            name.setGravity(Gravity.CENTER);
-            name.setMaxLines(2);
-            name.setEllipsize(TextUtils.TruncateAt.END);
-            name.setPadding(0, dp(8), 0, 0);
-            cell.addView(name, matchWrap());
-            return cell;
+    private void startPulse() {
+        if (pulse != null) return;
+        pulse = ValueAnimator.ofFloat(0f, 1f);
+        pulse.setDuration(800);
+        pulse.setRepeatCount(ValueAnimator.INFINITE);
+        pulse.setRepeatMode(ValueAnimator.REVERSE);
+        pulse.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override public void onAnimationUpdate(ValueAnimator a) {
+                pulseValue = (Float) a.getAnimatedValue();
+                if (grid == null) return;
+                for (int i = 0; i < grid.getChildCount(); i++) {
+                    View v = grid.getChildAt(i);
+                    if (v instanceof GameTile && ((GameTile) v).selected) {
+                        ((GameTile) v).pulse = pulseValue;
+                        v.invalidate();
+                    }
+                }
+            }
+        });
+        pulse.start();
+    }
+
+    private void stopPulse() {
+        if (pulse != null) {
+            pulse.cancel();
+            pulse = null;
+        }
+    }
+
+    /**
+     * One game icon, drawn like the 3DS HOME Menu: a square tile with a frame around the icon,
+     * and corner-bracket cursor around the selected one (breathing gently).
+     */
+    static final class GameTile extends View {
+        int position;
+        boolean selected;
+        float pulse;
+        private Bitmap icon;
+        private String letter = "?";
+        private final Paint bezel = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint image = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        private final Paint empty = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint letterPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint cursor = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint glow = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF tile = new RectF();
+        private final RectF inner = new RectF();
+        private final Path clip = new Path();
+        private final Path brackets = new Path();
+        private float shaderTop = -1;
+
+        GameTile(Context c) {
+            super(c);
+            edge.setStyle(Paint.Style.STROKE);
+            edge.setColor(0xFF5C6377);
+            empty.setColor(BORDER);
+            letterPaint.setColor(TEXT);
+            letterPaint.setTextAlign(Paint.Align.CENTER);
+            letterPaint.setFakeBoldText(true);
+            for (Paint p : new Paint[] {cursor, glow}) {
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeCap(Paint.Cap.ROUND);
+                p.setStrokeJoin(Paint.Join.ROUND);
+                p.setColor(ACCENT_3D);
+            }
+        }
+
+        void setGame(Bitmap icon, String name) {
+            this.icon = icon;
+            this.letter = name == null || name.isEmpty() ? "?" : name.substring(0, 1).toUpperCase();
+        }
+
+        @Override
+        protected void onMeasure(int widthSpec, int heightSpec) {
+            int w = MeasureSpec.getSize(widthSpec);
+            setMeasuredDimension(w, w); // always square
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float w = getWidth();
+            float m = w * 0.12f; // room around the tile for the cursor
+            tile.set(m, m, w - m, w - m);
+            float tw = tile.width();
+
+            if (shaderTop != tile.top) {
+                bezel.setShader(new LinearGradient(0, tile.top, 0, tile.bottom,
+                        0xFF4B5163, 0xFF2A2F3C, Shader.TileMode.CLAMP));
+                shaderTop = tile.top;
+            }
+            float r = tw * 0.17f;
+            canvas.drawRoundRect(tile, r, r, bezel);
+            edge.setStrokeWidth(Math.max(1f, tw * 0.015f));
+            canvas.drawRoundRect(tile, r, r, edge);
+
+            float pad = tw * 0.1f;
+            inner.set(tile.left + pad, tile.top + pad, tile.right - pad, tile.bottom - pad);
+            float ir = inner.width() * 0.08f;
+            if (icon != null) {
+                clip.reset();
+                clip.addRoundRect(inner, ir, ir, Path.Direction.CW);
+                canvas.save();
+                canvas.clipPath(clip);
+                canvas.drawBitmap(icon, null, inner, image);
+                canvas.restore();
+            } else {
+                canvas.drawRoundRect(inner, ir, ir, empty);
+                letterPaint.setTextSize(inner.height() * 0.5f);
+                canvas.drawText(letter, inner.centerX(),
+                        inner.centerY() + letterPaint.getTextSize() * 0.36f, letterPaint);
+            }
+
+            if (selected) drawCursor(canvas, m);
+        }
+
+        private void drawCursor(Canvas canvas, float m) {
+            float off = m * 0.42f + m * 0.15f * pulse; // brackets breathe outward
+            float l = tile.left - off;
+            float t = tile.top - off;
+            float rr = tile.right + off;
+            float b = tile.bottom + off;
+            float len = tile.width() * 0.32f;
+            float c = len * 0.45f;
+            brackets.reset();
+            // top-left, top-right, bottom-right, bottom-left
+            brackets.moveTo(l, t + len); brackets.lineTo(l, t + c); brackets.quadTo(l, t, l + c, t); brackets.lineTo(l + len, t);
+            brackets.moveTo(rr - len, t); brackets.lineTo(rr - c, t); brackets.quadTo(rr, t, rr, t + c); brackets.lineTo(rr, t + len);
+            brackets.moveTo(rr, b - len); brackets.lineTo(rr, b - c); brackets.quadTo(rr, b, rr - c, b); brackets.lineTo(rr - len, b);
+            brackets.moveTo(l + len, b); brackets.lineTo(l + c, b); brackets.quadTo(l, b, l, b - c); brackets.lineTo(l, b - len);
+
+            glow.setStrokeWidth(m * 0.75f);
+            glow.setAlpha((int) (40 + 40 * pulse));
+            canvas.drawPath(brackets, glow);
+            cursor.setStrokeWidth(m * 0.4f);
+            cursor.setAlpha((int) (200 + 55 * pulse));
+            canvas.drawPath(brackets, cursor);
         }
     }
 
