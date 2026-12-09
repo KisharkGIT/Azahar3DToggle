@@ -90,6 +90,17 @@ public class MainActivity extends Activity {
     private static final String KEY_SORT = "sort_order"; // 0 recently played, 1 A-Z
     private static final String KEY_NOW_PLAYING = "now_playing_uri";
     private static final String KEY_LAST_DEPTH_WRITTEN = "last_depth_written";
+    private static final String KEY_AUTO_BACKUP = "auto_backup";
+    private static final String KEY_BACKUP_STATES = "backup_states";
+    private static final String KEY_LAST_BACKUP_DAY = "last_backup_day";
+    private static final String KEY_LAST_BACKUP_INFO = "last_backup_info";
+    private static final String KEY_GLASSES_PROMPTS = "glasses_prompts";
+    private static final String KEY_PREVIEW = "lower_preview";
+    static final String ACTION_PLAY_GLASSES = "dev.mmrock9.azahar3dtoggle.PLAY_GLASSES";
+    static final String EXTRA_URI = "game_uri";
+    static final String EXTRA_NAME = "game_name";
+    static final String EXTRA_PID = "game_pid";
+    private static final String PAGE_BACKUPS = "Save backups";
     private static final String[] PRESET_NAMES = {"Performance", "Balanced", "Quality"};
     private static final int[][] PRESET_RES = {{2, 3}, {3, 4}, {4, 5}}; // {glasses, Thor 2D}
     private static final String PAGE_GLASSES = "Glasses";
@@ -166,6 +177,12 @@ public class MainActivity extends Activity {
     private int settingsScrollY;
     private UiSounds uiSounds;
     private GameLibrary.Game pendingSoundGame;
+    private boolean resumed;
+    private boolean backingUp;
+    private boolean lastGlassesPresent;
+    private AzaharConfig.Mode cachedMode;
+    private DisplayManager.DisplayListener glassesWatcher;
+    private LowerPreview preview;
     private boolean showingSetup;
     private int setupStep;
     private static final String KEY_SETUP_DONE = "setup_done";
@@ -238,6 +255,9 @@ public class MainActivity extends Activity {
             setupStep = 0;
             buildUi();
         }
+        lastGlassesPresent = screenState().glasses != null;
+        watchGlasses();
+        handlePlayIntent(getIntent());
     }
 
     /** 1.7-2.0 could learn the Thor's screen-off switch; that's gone, so drop what it saved. */
@@ -254,6 +274,7 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         handleInstallStatus(intent);
+        handlePlayIntent(intent);
     }
 
     @Override
@@ -271,11 +292,15 @@ public class MainActivity extends Activity {
         checkForUpdate(false);
         if (System.currentTimeMillis() - lastScan > RESCAN_INTERVAL_MS) rescan();
         startPulse();
+        resumed = true;
+        updatePreview();
     }
 
     @Override
     protected void onPause() {
         super.onPause();
+        resumed = false;
+        dismissPreview();
         stopPulse();
         stopSound();
         if (depthSavePending) {
@@ -328,6 +353,10 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         super.onDestroy();
         if (uiSounds != null) uiSounds.release();
+        dismissPreview();
+        if (glassesWatcher != null) {
+            ((DisplayManager) getSystemService(Context.DISPLAY_SERVICE)).unregisterDisplayListener(glassesWatcher);
+        }
     }
 
     private void blip(int kind) {
@@ -357,6 +386,9 @@ public class MainActivity extends Activity {
         statusLines.clear();
         updateBars.clear();
         setContentView(showingSetup ? buildSetup() : showingSettings ? buildSettings() : buildHome());
+        ui.post(new Runnable() {
+            @Override public void run() { updatePreview(); }
+        });
         showUpdateState();
         if (lastStatus != null) status(lastStatus, lastStatusColor);
     }
@@ -633,6 +665,8 @@ public class MainActivity extends Activity {
             buildScreensPage(root);
         } else if (PAGE_SOUNDS.equals(settingsPage)) {
             buildSoundsPage(root);
+        } else if (PAGE_BACKUPS.equals(settingsPage)) {
+            buildBackupsPage(root);
         } else {
             buildAboutPage(root);
         }
@@ -683,6 +717,10 @@ public class MainActivity extends Activity {
         root.addView(categoryTile(glyph("♪"), PAGE_SOUNDS,
                 "Menu sounds " + (prefs.getBoolean(KEY_MENU_SOUNDS, true) ? "on" : "off")
                         + " · game sounds " + (prefs.getBoolean(KEY_SOUNDS, true) ? "on" : "off"), PAGE_SOUNDS));
+        String lastBackup = prefs.getString(KEY_LAST_BACKUP_INFO, null);
+        root.addView(categoryTile(glyph("⇩"), PAGE_BACKUPS,
+                (prefs.getBoolean(KEY_AUTO_BACKUP, true) ? "Daily automatic backup on" : "Automatic backup off")
+                        + (lastBackup == null ? "" : " · last: " + lastBackup), PAGE_BACKUPS));
         root.addView(categoryTile(glyph("i"), PAGE_ABOUT,
                 "v" + installedVersion() + (updateCheckNote.isEmpty() ? "" : " · " + updateCheckNote)
                         + " · Getting started", PAGE_ABOUT));
@@ -907,6 +945,25 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void buildBackupsPage(LinearLayout root) {
+        TextView now = smallButton(backingUp ? "Backing up…" : "Back up saves now");
+        now.setTextColor(BG);
+        now.setTypeface(Typeface.DEFAULT_BOLD);
+        now.setBackground(cardBackgroundFilled(GOOD));
+        now.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { backupNow(false); }
+        });
+        addRow(root, now);
+        addRow(root, toggleButton("Back up automatically once a day, when you start a game", KEY_AUTO_BACKUP, true));
+        addRow(root, toggleButton("Include Azahar's save states (bigger backups)", KEY_BACKUP_STATES, false));
+        String last = prefs.getString(KEY_LAST_BACKUP_INFO, null);
+        root.addView(setupText("\n" + (last == null ? "No backups yet." : "Last backup: " + last) + "\n\n"
+                + "Backups are zip files named with the date and time, in the \"backups\" folder inside your "
+                + "Azahar folder" + (hasFolderAccess() ? " (" + prettyFolder(treeUri()) + "/backups)" : "")
+                + ". They hold every game's in-game save and the shared extra data. To restore one, unzip it "
+                + "into the Azahar folder and replace the files (with Azahar closed)."), matchWrap());
+    }
+
     private void buildScreensPage(LinearLayout root) {
         String lower = prefs.getString(KEY_LOWER_NAME, null);
         TextView pick = smallButton("Lower screen: " + (lower == null ? "Auto" : lower));
@@ -919,6 +976,9 @@ public class MainActivity extends Activity {
             @Override public void onClick(View v) { openAzahar(); }
         });
         addRow(root, open);
+        addRow(root, toggleButton("Ask to switch modes when the glasses are plugged in or unplugged",
+                KEY_GLASSES_PROMPTS, true));
+        addRow(root, toggleButton("Show the selected game on the Thor's lower screen", KEY_PREVIEW, true));
         root.addView(setupText("\nFor glasses play:\n"
                 + "  •  Thor Settings > Video Output > \"Turn off handheld console's screen\" must be OFF.\n"
                 + "  •  AYN menu > Focus Mode on Auto works: the app hands the controls back to the game "
@@ -969,6 +1029,320 @@ public class MainActivity extends Activity {
         addRow(root, again);
         root.addView(setupText("\nTap the version to check for updates. Updates install from GitHub "
                 + "(KisharkGIT/Azahar3DToggle)."), matchWrap());
+    }
+
+    // ---- save backups ----------------------------------------------------------------------
+
+    private static String today() {
+        return new java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(new java.util.Date());
+    }
+
+    private void maybeAutoBackup() {
+        if (!prefs.getBoolean(KEY_AUTO_BACKUP, true) || !hasFolderAccess()) return;
+        if (today().equals(prefs.getString(KEY_LAST_BACKUP_DAY, null))) return;
+        backupNow(true);
+    }
+
+    private void backupNow(final boolean automatic) {
+        if (backingUp) return;
+        if (!hasFolderAccess()) {
+            status("First choose your Azahar folder (Settings > Games and folders).", WARN);
+            return;
+        }
+        backingUp = true;
+        prefs.edit().putString(KEY_LAST_BACKUP_DAY, today()).apply();
+        if (!automatic) status("Backing up your saves…", SUBTEXT);
+        refreshButtons();
+        final Uri tree = treeUri();
+        final boolean states = prefs.getBoolean(KEY_BACKUP_STATES, false);
+        final Context app = getApplicationContext();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                String msg;
+                int color;
+                try {
+                    SaveBackup.Result r = SaveBackup.run(app, tree, states);
+                    if (r.name == null) {
+                        msg = "No game saves found to back up yet.";
+                        color = SUBTEXT;
+                    } else {
+                        String info = r.name + " (" + r.files + (r.files == 1 ? " file, " : " files, ")
+                                + Math.max(1, r.bytes / 1024) + " KB)";
+                        prefs.edit().putString(KEY_LAST_BACKUP_INFO, info).apply();
+                        msg = (automatic ? "Daily save backup made: " : "Saves backed up: ") + info;
+                        color = GOOD;
+                    }
+                } catch (Exception e) {
+                    prefs.edit().remove(KEY_LAST_BACKUP_DAY).apply();
+                    msg = "Couldn't back up the saves: " + e.getMessage();
+                    color = BAD;
+                }
+                final String m = msg;
+                final int c = color;
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        backingUp = false;
+                        status(m, c);
+                        refreshButtons();
+                    }
+                });
+            }
+        }, "save-backup").start();
+    }
+
+    // ---- home-screen shortcuts that start a game in glasses mode -----------------------------
+
+    private void pinToHome(GameLibrary.Game g) {
+        android.content.pm.ShortcutManager sm = getSystemService(android.content.pm.ShortcutManager.class);
+        if (sm == null || !sm.isRequestPinShortcutSupported()) {
+            status("Your home screen app doesn't accept shortcuts from other apps. "
+                    + "(Android's own launcher, Nova and most others do; some game launchers don't.)", WARN);
+            return;
+        }
+        Intent play = new Intent(this, MainActivity.class);
+        play.setAction(ACTION_PLAY_GLASSES);
+        play.putExtra(EXTRA_URI, g.uri);
+        play.putExtra(EXTRA_NAME, g.name);
+        play.putExtra(EXTRA_PID, g.programId);
+        play.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        String label = g.name.length() > 24 ? g.name.substring(0, 23) + "…" : g.name;
+        android.content.pm.ShortcutInfo info = new android.content.pm.ShortcutInfo.Builder(this,
+                "glasses-" + GameProfiles.key(g).hashCode())
+                .setShortLabel(label)
+                .setLongLabel(g.name + " (glasses)")
+                .setIcon(android.graphics.drawable.Icon.createWithBitmap(shortcutIcon(g)))
+                .setIntent(play)
+                .build();
+        try {
+            sm.requestPinShortcut(info, null);
+            status("Confirm on the home screen to add " + g.name + ".", GOOD);
+        } catch (Exception e) {
+            status("Couldn't add the shortcut: " + e.getMessage(), BAD);
+        }
+    }
+
+    /** The game's icon on a rounded tile, with a small glasses badge. */
+    private Bitmap shortcutIcon(GameLibrary.Game g) {
+        int size = 192;
+        Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(out);
+        int[] col = gameColors(g);
+        Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
+        bg.setColor(CARD);
+        c.drawRoundRect(new RectF(0, 0, size, size), 40, 40, bg);
+        Bitmap icon = icon(g);
+        RectF inner = new RectF(20, 20, size - 20, size - 20);
+        if (icon != null) {
+            Path clip = new Path();
+            clip.addRoundRect(inner, 22, 22, Path.Direction.CW);
+            c.save();
+            c.clipPath(clip);
+            c.drawBitmap(icon, null, inner, new Paint(Paint.FILTER_BITMAP_FLAG));
+            c.restore();
+        } else {
+            Paint t = new Paint(Paint.ANTI_ALIAS_FLAG);
+            t.setColor(TEXT);
+            t.setTextSize(90);
+            t.setTextAlign(Paint.Align.CENTER);
+            t.setFakeBoldText(true);
+            c.drawText(g.name.isEmpty() ? "?" : g.name.substring(0, 1).toUpperCase(), size / 2f, size / 2f + 32, t);
+        }
+        Paint badge = new Paint(Paint.ANTI_ALIAS_FLAG);
+        badge.setColor(col[0]);
+        c.drawCircle(size - 46, size - 46, 40, badge);
+        GlassesIcon.paint(this, c, size - 80, size - 70, 68, 48, Palette.textOn(col[0]));
+        return out;
+    }
+
+    /** A home-screen shortcut was tapped: start that game in glasses mode. */
+    private void handlePlayIntent(Intent intent) {
+        if (intent == null || !ACTION_PLAY_GLASSES.equals(intent.getAction())) return;
+        final String uri = intent.getStringExtra(EXTRA_URI);
+        String name = intent.getStringExtra(EXTRA_NAME);
+        long pid = intent.getLongExtra(EXTRA_PID, 0);
+        intent.setAction(Intent.ACTION_MAIN); // don't start it again if the screen is rebuilt
+        if (uri == null) return;
+        GameLibrary.Game found = null;
+        if (games != null) {
+            for (GameLibrary.Game g : games) {
+                if (g.uri.equals(uri) || (pid != 0 && g.programId == pid)) found = g;
+            }
+        }
+        if (found == null) {
+            found = new GameLibrary.Game();
+            found.uri = uri;
+            found.name = name == null ? "your game" : name;
+            found.fileName = found.name;
+            found.programId = pid;
+        }
+        if (showingSetup) return;
+        showingSettings = false;
+        final GameLibrary.Game g = found;
+        ui.postDelayed(new Runnable() {
+            @Override public void run() { launchGame(g, true); }
+        }, 400);
+    }
+
+    // ---- glasses plugged in / unplugged ---------------------------------------------------
+
+    private final Runnable checkGlasses = new Runnable() {
+        @Override public void run() {
+            boolean present = screenState().glasses != null;
+            if (present == lastGlassesPresent) return;
+            lastGlassesPresent = present;
+            if (!resumed || showingSetup || !prefs.getBoolean(KEY_GLASSES_PROMPTS, true)) return;
+            AzaharConfig.Mode mode = currentMode();
+            if (present && mode == AzaharConfig.Mode.MODE_2D) {
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("Glasses plugged in")
+                        .setMessage("Switch to glasses mode? (Closes Azahar if it's open.)")
+                        .setPositiveButton("Use the glasses", new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface d, int w) { switchTo3D(); }
+                        })
+                        .setNegativeButton("Not now", null)
+                        .show();
+            } else if (!present && mode == AzaharConfig.Mode.MODE_3D) {
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("Glasses unplugged")
+                        .setMessage("Go back to 2D? (Closes Azahar if it's open.)")
+                        .setPositiveButton("Switch to 2D", new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface d, int w) { switchTo2D(); }
+                        })
+                        .setNegativeButton("Not now", null)
+                        .show();
+            }
+        }
+    };
+
+    private void watchGlasses() {
+        glassesWatcher = new DisplayManager.DisplayListener() {
+            @Override public void onDisplayAdded(int id) { soon(); }
+            @Override public void onDisplayRemoved(int id) { soon(); }
+            @Override public void onDisplayChanged(int id) { soon(); }
+
+            // Switching the glasses between 2D and 3D briefly looks like an unplug: wait it out.
+            private void soon() {
+                ui.removeCallbacks(checkGlasses);
+                ui.postDelayed(checkGlasses, 3000);
+                ui.post(new Runnable() {
+                    @Override public void run() { updatePreview(); }
+                });
+            }
+        };
+        ((DisplayManager) getSystemService(Context.DISPLAY_SERVICE)).registerDisplayListener(glassesWatcher, ui);
+    }
+
+    // ---- the selected game on the Thor's lower screen --------------------------------------
+
+    private void dismissPreview() {
+        if (preview != null) {
+            try {
+                preview.dismiss();
+            } catch (Exception ignored) {
+            }
+            preview = null;
+        }
+    }
+
+    private void updatePreview() {
+        boolean want = resumed && prefs.getBoolean(KEY_PREVIEW, true) && !showingSettings && !showingSetup
+                && grid != null && games != null && selectedPos >= 0 && selectedPos < games.size();
+        Display lower = want ? screenState().lower : null;
+        if (lower == null) {
+            dismissPreview();
+            return;
+        }
+        if (preview == null || preview.getDisplay().getDisplayId() != lower.getDisplayId()) {
+            dismissPreview();
+            try {
+                preview = new LowerPreview(this, lower);
+                preview.show();
+            } catch (Exception e) {
+                preview = null;
+                return;
+            }
+        }
+        GameLibrary.Game g = games.get(selectedPos);
+        boolean glasses = cachedMode != AzaharConfig.Mode.MODE_2D;
+        preview.bind(g, icon(g), gameColors(g), glasses
+                ? "Starts with the glasses" + (prefs.getInt(KEY_STEREO, 1) == 1 ? " in 3D" : "")
+                : "Starts in 2D on the Thor");
+    }
+
+    /** Shown on the lower screen while you browse: the selected game, big. Tap it to start. */
+    final class LowerPreview extends android.app.Presentation {
+        private final GameTile tile;
+        private final TextView name;
+        private final TextView publisher;
+        private final TextView mode;
+        private final LinearLayout root;
+
+        LowerPreview(Context ctx, Display display) {
+            super(ctx, display);
+            Context c = getContext();
+            root = new LinearLayout(c);
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setGravity(Gravity.CENTER);
+            root.setPadding(dp(24), dp(24), dp(24), dp(24));
+            tile = new GameTile(c);
+            root.addView(tile, new LinearLayout.LayoutParams(dp(200), dp(200)));
+            name = new TextView(c);
+            name.setTextSize(24);
+            name.setTextColor(TEXT);
+            name.setTypeface(Typeface.DEFAULT_BOLD);
+            name.setGravity(Gravity.CENTER);
+            name.setPadding(0, dp(8), 0, 0);
+            root.addView(name, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            publisher = new TextView(c);
+            publisher.setTextSize(15);
+            publisher.setTextColor(SUBTEXT);
+            root.addView(publisher, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            mode = new TextView(c);
+            mode.setTextSize(14);
+            mode.setTypeface(Typeface.DEFAULT_BOLD);
+            mode.setPadding(dp(14), dp(7), dp(14), dp(7));
+            LinearLayout.LayoutParams ml = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            ml.setMargins(0, dp(16), 0, 0);
+            root.addView(mode, ml);
+            TextView hint = new TextView(c);
+            hint.setText("Tap here or press A to start");
+            hint.setTextSize(13);
+            hint.setTextColor(SUBTEXT);
+            hint.setPadding(0, dp(10), 0, 0);
+            root.addView(hint, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            root.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (games != null && selectedPos >= 0 && selectedPos < games.size()) {
+                        launchGame(games.get(selectedPos));
+                    }
+                }
+            });
+            setContentView(root);
+            // Never take the controller away from the home page.
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+        }
+
+        void bind(GameLibrary.Game g, Bitmap icon, int[] col, String modeText) {
+            GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                    new int[] {Palette.mix(col[0], BG, 0.55), BG, BG});
+            root.setBackground(bg);
+            tile.setGame(icon, g.name);
+            tile.invalidate();
+            name.setText(g.name);
+            boolean pub = g.publisher != null && !g.publisher.isEmpty();
+            publisher.setText(pub ? g.publisher : "");
+            publisher.setVisibility(pub ? View.VISIBLE : View.GONE);
+            mode.setText(modeText);
+            mode.setTextColor(Palette.textOn(col[0]));
+            GradientDrawable chip = new GradientDrawable();
+            chip.setColor(col[0]);
+            chip.setCornerRadius(dp(14));
+            mode.setBackground(chip);
+        }
     }
 
     // ---- performance ---------------------------------------------------------------------
@@ -1377,6 +1751,14 @@ public class MainActivity extends Activity {
                     foot.addView(b, lp);
                 }
                 box.addView(foot, matchWrap());
+
+                TextView pin = smallButton("Add to home screen: opens straight into glasses mode");
+                pin.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { pinToHome(g); }
+                });
+                LinearLayout.LayoutParams pl = matchWrap();
+                pl.setMargins(dp(3), dp(8), dp(3), 0);
+                box.addView(pin, pl);
             }
         };
         render[0].run();
@@ -2017,6 +2399,7 @@ public class MainActivity extends Activity {
     private void refresh() {
         AzaharConfig cfg = readConfig();
         AzaharConfig.Mode mode = cfg == null ? null : cfg.mode();
+        cachedMode = mode;
 
         // Depth: the playing game's own depth if it has one, otherwise the default. If Azahar's
         // value differs from what this app last wrote, it was changed inside Azahar: adopt it.
@@ -2220,6 +2603,7 @@ public class MainActivity extends Activity {
         GameLibrary.Game g = games.get(position);
         selectedUri = g.uri;
         if (selName == null || grid == null) return;
+        updatePreview();
         selName.setText(g.name);
         // Just the game's name, plus its publisher when the game file has one (never the file name).
         boolean hasPublisher = g.publisher != null && !g.publisher.isEmpty();
@@ -2464,7 +2848,13 @@ public class MainActivity extends Activity {
     // ---- starting a game in 3D --------------------------------------------------------------
 
     private void launchGame(final GameLibrary.Game g) {
+        launchGame(g, false);
+    }
+
+    /** forceGlasses: from a home-screen shortcut, always the glasses, whatever the toggle says. */
+    private void launchGame(final GameLibrary.Game g, boolean forceGlasses) {
         stopSound();
+        dismissPreview();
         blip(UiSounds.OPEN);
         if (!hasFolderAccess()) {
             status("First choose your Azahar folder (Settings ⚙ > Azahar folder).", WARN);
@@ -2476,8 +2866,9 @@ public class MainActivity extends Activity {
             status("Couldn't find Azahar on this device.", BAD);
             return;
         }
+        maybeAutoBackup();
         // The 2D | 3D toggle decides how the game starts.
-        if (currentMode() == AzaharConfig.Mode.MODE_2D) {
+        if (!forceGlasses && currentMode() == AzaharConfig.Mode.MODE_2D) {
             startGame2D(g, pkg);
             return;
         }
@@ -2810,14 +3201,28 @@ public class MainActivity extends Activity {
             invalidate();
         }
 
+        /** Draws the glasses into any canvas area (used for the home-screen shortcut badge). */
+        static void paint(Context ctx, Canvas canvas, float x, float y, float width, float height, int color) {
+            GlassesIcon g = new GlassesIcon(ctx);
+            g.color = color;
+            canvas.save();
+            canvas.translate(x, y);
+            g.drawInto(canvas, width, height);
+            canvas.restore();
+        }
+
         @Override
         protected void onDraw(Canvas canvas) {
-            // Fit a 40 x 22 drawing in the middle of the view.
-            float scale = Math.min(getWidth() * 0.72f / 40f, getHeight() * 0.62f / 22f);
+            drawInto(canvas, getWidth(), getHeight());
+        }
+
+        private void drawInto(Canvas canvas, float viewW, float viewH) {
+            // Fit a 40 x 22 drawing in the middle of the area.
+            float scale = Math.min(viewW * 0.72f / 40f, viewH * 0.62f / 22f);
             float w = 40 * scale;
             float h = 22 * scale;
-            float ox = (getWidth() - w) / 2f;
-            float oy = (getHeight() - h) / 2f;
+            float ox = (viewW - w) / 2f;
+            float oy = (viewH - h) / 2f;
             float stroke = h * 0.10f;
             float brow = oy + h * 0.26f;
             float bottom = oy + h * 0.80f;

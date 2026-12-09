@@ -87,6 +87,13 @@ user folder, so settings and saves are the same.
 
 ## Notes
 
+- **Per-game menu:** hold a game (or press Y) for its own depth, layout and sound, and
+  "Add to home screen", a shortcut that starts the game straight in glasses mode.
+- **Save backups:** Settings > Save backups zips every game save into `<Azahar folder>/backups`,
+  named with the date and time; on by default once a day when you start a game.
+- **Lower screen:** while you browse, the Thor's lower screen shows the selected game (tap it to
+  start). The app also offers to switch modes when the glasses are plugged in or unplugged.
+
 - **Getting started:** the first time the app opens it walks through everything it needs (Azahar
   folder, games, screens, glasses picture and layout, depth, refresh button, sounds, start mode).
   Settings > "Run Getting started again" brings it back.
