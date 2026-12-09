@@ -21,14 +21,27 @@ final class BannerRenderer {
     /** The HOME Menu plays banner animations at 60 frames a second. */
     static final float ANIMATION_FPS = 60f;
 
+    /*
+     * The HOME Menu's own banner camera (pycgfx's banner-camera.gltf): at (0, 1, 44.786) looking
+     * straight down -Z, 30 degrees tall for the 5:3 top screen, near plane 26.5. Banners are built
+     * for it: anything closer than the near plane is cut away on purpose (like the front of a sky
+     * dome), so it has to be the same here.
+     */
+    static final float CAMERA_Y = 1f;
+    static final float CAMERA_Z = 44.786f;
+    static final float NEAR = 26.5f;
+    static final float FAR = 1000f;
+    static final float TAN_HALF_FOV = (float) Math.tan(Math.toRadians(15));
+    static final float TOP_SCREEN_ASPECT = 400f / 240f;
+
     private final BannerGl gl;
     private BannerModel model;
     private final List<DrawMesh> meshes = new ArrayList<>();
     private final Map<String, Program> programs = new HashMap<>();
     private final List<Integer> textures = new ArrayList<>();
     private String lastError;
-    /** Framing: middle of the model, its reach around the turning axis, and its half height. */
-    private float cx, cy, cz, reachXZ = 1, halfHeight = 1;
+    /** Banners turn around their own origin (where the HOME Menu turns them). */
+    private final float cx = 0, cy = 0, cz = 0;
 
     BannerRenderer(BannerGl gl) {
         this.gl = gl;
@@ -65,7 +78,6 @@ final class BannerRenderer {
         model = m;
         lastError = null;
         if (m == null) return false;
-        frame(m);
         for (BannerModel.Texture t : m.textures) textures.add(upload(t));
         for (BannerModel.Mesh mesh : m.meshes) {
             Program p = program(mesh.material);
@@ -100,61 +112,6 @@ final class BannerRenderer {
             }
         });
         return !meshes.isEmpty();
-    }
-
-    /**
-     * Works out where to look: the middle of everything the model covers over its whole
-     * animation (or its turn), how far it reaches around the vertical axis, and how tall it is.
-     */
-    private void frame(BannerModel m) {
-        int samples = m.animationFrames > 0 ? 24 : 1;
-        float[][][] poses = new float[samples][][];
-        for (int s = 0; s < samples; s++) poses[s] = m.pose(m.animationFrames * s / samples);
-        float[] lo = {Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE};
-        float[] hi = {-Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE};
-        for (float[][] pose : poses) {
-            float[][] skinM = m.animationFrames > 0 ? m.skinMatrices(pose) : null;
-            for (BannerModel.Mesh mesh : m.meshes) {
-                float[] w = mesh.bone >= 0 && mesh.bone < pose.length ? pose[mesh.bone] : null;
-                float[] p = mesh.position;
-                if (skinM != null && mesh.skinBones != null) {
-                    p = new float[mesh.position.length];
-                    BannerModel.skin(mesh, skinM, p, null);
-                }
-                for (int i = 0; i + 2 < p.length; i += 3) {
-                    float[] v = w == null ? new float[] {p[i], p[i + 1], p[i + 2]}
-                            : transform(w, new float[] {p[i], p[i + 1], p[i + 2]});
-                    for (int k = 0; k < 3; k++) {
-                        lo[k] = Math.min(lo[k], v[k]);
-                        hi[k] = Math.max(hi[k], v[k]);
-                    }
-                }
-            }
-        }
-        cx = (lo[0] + hi[0]) / 2;
-        cy = (lo[1] + hi[1]) / 2;
-        cz = (lo[2] + hi[2]) / 2;
-        float rxz = 0, ry = 0;
-        for (float[][] pose : poses) {
-            float[][] skinM = m.animationFrames > 0 ? m.skinMatrices(pose) : null;
-            for (BannerModel.Mesh mesh : m.meshes) {
-                float[] w = mesh.bone >= 0 && mesh.bone < pose.length ? pose[mesh.bone] : null;
-                float[] p = mesh.position;
-                if (skinM != null && mesh.skinBones != null) {
-                    p = new float[mesh.position.length];
-                    BannerModel.skin(mesh, skinM, p, null);
-                }
-                for (int i = 0; i + 2 < p.length; i += 3) {
-                    float[] v = w == null ? new float[] {p[i], p[i + 1], p[i + 2]}
-                            : transform(w, new float[] {p[i], p[i + 1], p[i + 2]});
-                    float dx = v[0] - cx, dz = v[2] - cz;
-                    rxz = Math.max(rxz, dx * dx + dz * dz);
-                    ry = Math.max(ry, Math.abs(v[1] - cy));
-                }
-            }
-        }
-        reachXZ = Math.max((float) Math.sqrt(rxz), 1e-3f);
-        halfHeight = Math.max(ry, 1e-3f);
     }
 
     /** Frees everything on the GPU. */
@@ -304,7 +261,9 @@ final class BannerRenderer {
             return;
         }
         int half = width / 2;
-        float eye = 0.18f * Math.max(0f, Math.min(2.55f, depth));
+        // Depth as a percentage like Azahar's: 100% puts the far background about 2% of the
+        // picture apart between the eyes (comfortable); higher goes stronger, 0% is flat
+        float eye = 0.1f * Math.max(0f, Math.min(2.55f, depth));
         gl.enable(BannerGl.GL_SCISSOR_TEST);
         gl.scissor(0, 0, half, height);
         drawEye(0, 0, half, height, angle, pose, -eye);
@@ -317,18 +276,16 @@ final class BannerRenderer {
     private void drawEye(int x, int y, int w, int h, float angle, float[][] pose, float eye) {
         gl.viewport(x, y, w, h);
         float aspect = h > 0 ? (float) w / h : 1;
-        float halfFov = (float) Math.toRadians(17);
-        float tanY = (float) Math.tan(halfFov), tanX = tanY * aspect;
-        // Close enough to fill the view, far enough that no turn pokes out of it
-        float radius = (float) Math.sqrt(reachXZ * reachXZ + halfHeight * halfHeight);
-        float dist = Math.max(halfHeight / tanY, reachXZ / tanX) * 1.1f + reachXZ;
-        float near = Math.max(dist - radius * 2, dist * 0.02f), far = dist + radius * 2;
-        float top = near * (float) Math.tan(halfFov), right = top * aspect;
-        // Off-axis eyes so the model's middle sits at screen depth
-        float sep = eye * radius;
+        // The HOME Menu camera; a narrower view than 5:3 widens it so the sides still fit
+        float tanY = TAN_HALF_FOV;
+        if (aspect < TOP_SCREEN_ASPECT) tanY = TAN_HALF_FOV * TOP_SCREEN_ASPECT / aspect;
+        float near = NEAR, far = FAR, dist = CAMERA_Z;
+        float top = near * tanY, right = top * aspect;
+        // Off-axis eyes so the banner's origin plane sits at screen depth
+        float sep = eye * 12f;
         float shift = sep * near / dist;
         float[] proj = frustum(-right - shift, right - shift, -top, top, near, far);
-        float[] view = mul(translate(-sep, 0, -dist), rotateX((float) Math.toRadians(10)));
+        float[] view = translate(-sep, -CAMERA_Y, -dist);
         float[] spin = rotateY(angle);
         float[] model = mul(spin, translate(-cx, -cy, -cz));
         float[] light = normalize(new float[] {-0.45f, 0.6f, 0.65f});

@@ -95,7 +95,7 @@ user folder, so settings and saves are the same.
   game list; switch with the lower screen's button or X.
 - **3D banners:** the app reads each game's HOME Menu banner model straight from the game file
   (LZ11-packed CGFX: meshes, bones, textures incl. ETC1, texture combiners, the banner's own
-  animation) and draws it with OpenGL ES. In glasses mode the glasses show the selected game's banner
+  animation) and draws it with OpenGL ES through the HOME Menu's own banner camera. In glasses mode the glasses show the selected game's banner
   while you browse (side by side when they're in 3D mode), the Thor's lower screen shows it too, and
   the game menu has "View 3D banner" with what was found. Encrypted games fall back to the icon.
 - **Per-game menu:** hold a game (or press Y) for its own depth, layout and sound, and
