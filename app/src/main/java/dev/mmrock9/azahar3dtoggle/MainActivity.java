@@ -84,6 +84,7 @@ public class MainActivity extends Activity {
     private static final int REQ_PICK_FOLDER = 1;
     private static final int REQ_PICK_GAMES = 2;
     private static final int REQ_PICK_SOUNDS = 3;
+    private static final int REQ_PICK_IISU = 40;
     private static final int REQ_PICK_GAME_SOUND = 4;
     private static final String KEY_MENU_SOUNDS = "menu_sounds";
     private static final String KEY_PERF_PRESET = "perf_preset";
@@ -105,6 +106,9 @@ public class MainActivity extends Activity {
     /** Master switch for the turning HOME Menu models (off: icons only). */
     private static final String KEY_BANNERS_3D = "banners_3d";
     static final String ACTION_PLAY_GLASSES = "dev.mmrock9.azahar3dtoggle.PLAY_GLASSES";
+    /** With ACTION_PLAY_GLASSES: glasses if they're plugged in, otherwise 2D on the Thor. */
+    static final String EXTRA_AUTO = "dev.mmrock9.azahar3dtoggle.AUTO";
+    private static final String KEY_IISU_TREE = "iisu_tree";
     static final String EXTRA_URI = "game_uri";
     static final String EXTRA_NAME = "game_name";
     static final String EXTRA_PID = "game_pid";
@@ -932,11 +936,92 @@ public class MainActivity extends Activity {
             @Override public void onClick(View v) { openUsageAccess(); }
         });
         addRow(root, usage);
-        root.addView(setupText("From iiSU (or another frontend): add this app as an emulator for 3DS games. "
-                + "It opens the game straight into glasses mode, while iiSU's normal Azahar entry stays 2D.\n"
-                + "  •  Package: " + getPackageName() + "\n"
-                + "  •  Activity: " + getPackageName() + "/.PlayInGlassesActivity\n"
-                + "  •  Action: android.intent.action.VIEW, with the game file as the data (like Azahar)"), matchWrap());
+        root.addView(section("iiSU"), matchWrap());
+        Uri iisu = iisuTree();
+        boolean added = iisu != null && IisuSetup.isAdded(getContentResolver(), iisu);
+        TextView addIisu = smallButton(added
+                ? "In iiSU's emulator list: yes. Tap to check it again"
+                : "Add this app to iiSU's emulator list");
+        addIisu.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { addToIisu(); }
+        });
+        addRow(root, addIisu);
+        root.addView(setupText("Then in iiSU: highlight 3DS, press Select > Edit Console Settings > Emulator > "
+                + "Choose Emulator > \"" + IisuSetup.NAME + "\" > Summary > Update Console. Every 3DS game "
+                + "on iiSU's home page then starts through this app: Auto plays in 3D on the glasses when "
+                + "they're plugged in and in 2D on the Thor when they aren't (pick \"Always in the glasses\" "
+                + "under Choose Core to force 3D). If an iiSU update resets its emulator list, tap the button again.\n"
+                + "By hand instead (Custom Launch Command):\n  " + IisuSetup.command(getPackageName(), ".PlayAuto")), matchWrap());
+    }
+
+    private Uri iisuTree() {
+        String t = prefs.getString(KEY_IISU_TREE, null);
+        if (t == null) return null;
+        Uri u = Uri.parse(t);
+        for (android.content.UriPermission p : getContentResolver().getPersistedUriPermissions()) {
+            if (p.getUri().equals(u) && p.isWritePermission()) return u;
+        }
+        return null;
+    }
+
+    private void addToIisu() {
+        Uri tree = iisuTree();
+        if (tree != null) {
+            finishIisu(tree);
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Add to iiSU")
+                .setMessage("Next, choose iiSU's Emuladores folder:\n\nAndroid > media > com.iisulauncher > "
+                        + "iiSULauncher > Emuladores\n\nthen tap \"Use this folder\" and Allow. This app adds a "
+                        + "\"" + IisuSetup.NAME + "\" entry next to Azahar's in iiSU's emulator list and keeps "
+                        + "the original as a .bak file.")
+                .setPositiveButton("Choose folder", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                        pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                        pick.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,
+                                android.provider.DocumentsContract.buildDocumentUri(
+                                        "com.android.externalstorage.documents", IisuSetup.FOLDER_DOC_ID));
+                        try {
+                            startActivityForResult(pick, REQ_PICK_IISU);
+                        } catch (Exception e) {
+                            status("Couldn't open the folder picker: " + e.getMessage(), BAD);
+                        }
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void finishIisu(final Uri tree) {
+        status("Adding this app to iiSU's emulator list...", SUBTEXT);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                final IisuSetup.Result r = IisuSetup.apply(getContentResolver(), tree, getPackageName());
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (r.problem != null) {
+                            status(r.problem, BAD);
+                            return;
+                        }
+                        String how = "In iiSU: highlight 3DS, press Select > Edit Console Settings > Emulator > "
+                                + "Choose Emulator > \"" + IisuSetup.NAME + "\" > Summary > Update Console.";
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle(r.alreadyThere ? "Already in iiSU" : "Added to iiSU")
+                                .setMessage((r.alreadyThere ? "iiSU's emulator list already has this app. "
+                                        : "iiSU's emulator list now has \"" + IisuSetup.NAME + "\". ")
+                                        + how + "\n\nIf it isn't listed, restart iiSU (or remove and re-add the 3DS "
+                                        + "console in iiSU).")
+                                .setPositiveButton("OK", null)
+                                .show();
+                        status(r.alreadyThere ? "iiSU already has this app as an emulator." : "Added to iiSU's emulator list.", GOOD);
+                        if (showingSettings) buildUi();
+                    }
+                });
+            }
+        }).start();
     }
 
     private void buildGamesPage(LinearLayout root) {
@@ -1287,6 +1372,7 @@ public class MainActivity extends Activity {
         String name = intent.getStringExtra(EXTRA_NAME);
         String file = intent.getStringExtra(EXTRA_FILE);
         long pid = intent.getLongExtra(EXTRA_PID, 0);
+        final boolean auto = intent.getBooleanExtra(EXTRA_AUTO, false);
         intent.setAction(Intent.ACTION_MAIN); // don't start it again if the screen is rebuilt
         if (uri == null) return;
         GameLibrary.Game found = null;
@@ -1312,7 +1398,10 @@ public class MainActivity extends Activity {
         showingSettings = false;
         final GameLibrary.Game g = found;
         ui.postDelayed(new Runnable() {
-            @Override public void run() { launchGame(g, true); }
+            @Override public void run() {
+                if (auto && screenState().glasses == null) launchGame(g, LAUNCH_2D);
+                else launchGame(g, LAUNCH_GLASSES);
+            }
         }, 400);
     }
 
@@ -3557,12 +3646,18 @@ public class MainActivity extends Activity {
 
     // ---- starting a game in 3D --------------------------------------------------------------
 
+    private static final int LAUNCH_TOGGLE = 0, LAUNCH_GLASSES = 1, LAUNCH_2D = 2;
+
     private void launchGame(final GameLibrary.Game g) {
-        launchGame(g, false);
+        launchGame(g, LAUNCH_TOGGLE);
     }
 
-    /** forceGlasses: from a home-screen shortcut, always the glasses, whatever the toggle says. */
     private void launchGame(final GameLibrary.Game g, boolean forceGlasses) {
+        launchGame(g, forceGlasses ? LAUNCH_GLASSES : LAUNCH_TOGGLE);
+    }
+
+    /** how: the 2D | 3D toggle decides, or always the glasses (shortcuts), or always 2D. */
+    private void launchGame(final GameLibrary.Game g, int how) {
         stopSound();
         dismissPreview();
         blip(UiSounds.OPEN);
@@ -3577,8 +3672,8 @@ public class MainActivity extends Activity {
             return;
         }
         maybeAutoBackup();
-        // The 2D | 3D toggle decides how the game starts.
-        if (!forceGlasses && currentMode() == AzaharConfig.Mode.MODE_2D) {
+        // The 2D | 3D toggle decides how the game starts, unless the caller already did.
+        if (how == LAUNCH_2D || (how == LAUNCH_TOGGLE && currentMode() == AzaharConfig.Mode.MODE_2D)) {
             startGame2D(g, pkg);
             return;
         }
@@ -4989,6 +5084,21 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_PICK_IISU) {
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                status("No folder chosen, so iiSU wasn't changed.", WARN);
+                return;
+            }
+            Uri tree = data.getData();
+            try {
+                getContentResolver().takePersistableUriPermission(tree,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            } catch (Exception ignored) {
+            }
+            prefs.edit().putString(KEY_IISU_TREE, tree.toString()).apply();
+            finishIisu(tree);
+            return;
+        }
         if (requestCode != REQ_PICK_FOLDER && requestCode != REQ_PICK_GAMES
                 && requestCode != REQ_PICK_SOUNDS && requestCode != REQ_PICK_GAME_SOUND) return;
         if (requestCode == REQ_PICK_GAME_SOUND && (resultCode != RESULT_OK || data == null)) {

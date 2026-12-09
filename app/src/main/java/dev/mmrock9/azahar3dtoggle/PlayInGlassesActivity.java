@@ -43,6 +43,9 @@ public class PlayInGlassesActivity extends Activity {
                 play.putExtra(MainActivity.EXTRA_NAME, slotName != null ? slotName : RomInfo.nameFromFile(name));
             }
             play.setData(game);
+            if (in != null && in.getComponent() != null && in.getComponent().getClassName().endsWith(".PlayAuto")) {
+                play.putExtra(MainActivity.EXTRA_AUTO, true);
+            }
             play.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP
                     | Intent.FLAG_GRANT_READ_URI_PERMISSION);
             ActivityOptions opts = ActivityOptions.makeBasic();

@@ -57,6 +57,25 @@
             </intent-filter>
         </activity>
 
+        <!-- For iiSU's "Azahar 3D Toggle" emulator entry: 3D in the glasses if they're plugged in, else 2D. -->
+        <activity-alias
+            android:name=".PlayAuto"
+            android:exported="true"
+            android:label="Azahar 3D Toggle (auto)"
+            android:targetActivity=".PlayInGlassesActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/octet-stream" android:scheme="content" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+            </intent-filter>
+        </activity-alias>
+
         <!-- Up to 12 per-game app entries (off until a game is given one), for iiSU's app list. -->
         <activity-alias
             android:name=".Glasses1"
