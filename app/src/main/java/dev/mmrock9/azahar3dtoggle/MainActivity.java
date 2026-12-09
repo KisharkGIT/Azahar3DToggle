@@ -134,6 +134,11 @@ public class MainActivity extends Activity {
     private static final String KEY_RETURN_CONTROLS = "return_controls_after_slider";
     /** A glasses game was started from here and may still be running on the lower screen. */
     private static final String KEY_GAME_ON_LOWER = "game_on_lower_screen";
+    /** Set with KEY_GAME_ON_LOWER when the glasses game runs on the glasses (swap button set). */
+    private static final String KEY_GAME_ON_GLASSES = "game_on_glasses";
+    private static final String KEY_SWAP_KEY = "swap_hotkey";
+    private static final String KEY_ORIG_SWAP = "original_swap_hotkey";
+    private static final String KEY_GLASSES_SWAP_HINT = "glasses_swap_hint_shown";
     private static final int DEFAULT_RES_3D = 3;
     private static final int DEFAULT_RES_2D = 4;
     private static final int MAX_RES_CHOICE = 6;
@@ -838,6 +843,21 @@ public class MainActivity extends Activity {
         addRow(root, refresh);
         addRow(root, toggleButton("Give the controls back to the game after moving the slider",
                 KEY_RETURN_CONTROLS, true));
+
+        root.addView(section("Swap Screens button"), matchWrap());
+        int swapKey = prefs.getInt(KEY_SWAP_KEY, -1);
+        TextView swap = smallButton(swapKey > 0
+                ? "Swap Screens button (glasses only): " + keyName(swapKey)
+                  + "\nPress " + keyName(swapKey) + " in the game to swap the glasses and the lower screen"
+                : "Swap Screens button (glasses only): not set\nPick a button to see the touch screen in the glasses mid-game");
+        swap.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { swapKeyMenu(); }
+        });
+        addRow(root, swap);
+        root.addView(setupText("With a swap button, glasses games run in the glasses themselves and the Thor's "
+                + "lower screen becomes Azahar's second screen (touch still works there). That's what lets "
+                + "Swap Screens trade them, in 3D too. Azahar's own pause menu then opens in the glasses. "
+                + "Without one, games run on the lower screen like before."), matchWrap());
     }
 
     private void buildPerformancePage(LinearLayout root) {
@@ -3012,19 +3032,24 @@ public class MainActivity extends Activity {
     private void startGame(GameLibrary.Game g, String pkg, boolean stereo) {
         ui.removeCallbacks(saveDepthSoon);
         depthSavePending = false;
-        Display lower = screenState().lower;
+        ScreenState screens = screenState();
+        Display lower = screens.lower;
         if (lower == null) {
             status("Couldn't find the Thor's lower screen. Is it turned on? "
                     + "(Settings ⚙ > Lower screen lets you pick it.)", BAD);
             return;
         }
+        // With a Swap Screens button the game runs on the glasses, so swapping can move the
+        // touch screen into them. Without the glasses there, it runs on the lower screen as usual.
+        boolean onGlasses = prefs.getInt(KEY_SWAP_KEY, -1) > 0 && screens.glasses != null;
         ContentResolver cr = getContentResolver();
         Uri tree = treeUri();
         try {
             GameProfiles.Profile prof = GameProfiles.get(this, g);
             String problem = writeGlassesConfig(lower, stereo,
                     prof.depth != null ? prof.depth : prefs.getInt(KEY_DEPTH, DEFAULT_DEPTH),
-                    prof.layout != null ? prof.layout : prefs.getInt(KEY_GLASSES_LAYOUT, AzaharConfig.GLASSES_FULL));
+                    prof.layout != null ? prof.layout : prefs.getInt(KEY_GLASSES_LAYOUT, AzaharConfig.GLASSES_FULL),
+                    onGlasses);
             if (problem != null) {
                 status(problem, BAD);
                 return;
@@ -3042,18 +3067,29 @@ public class MainActivity extends Activity {
             cover.putExtra(CoverActivity.EXTRA_PACKAGE, pkg);
             cover.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
             ActivityOptions opts = ActivityOptions.makeBasic();
-            opts.setLaunchDisplayId(lower.getDisplayId());
+            opts.setLaunchDisplayId(onGlasses ? screens.glasses.getDisplayId() : lower.getDisplayId());
             startActivity(cover, opts.toBundle());
 
-            prefs.edit().putBoolean(KEY_GAME_ON_LOWER, true).putString(KEY_NOW_PLAYING, g.uri).apply();
+            prefs.edit().putBoolean(KEY_GAME_ON_LOWER, true).putBoolean(KEY_GAME_ON_GLASSES, onGlasses)
+                    .putString(KEY_NOW_PLAYING, g.uri).apply();
             ui.post(new Runnable() {
                 @Override public void run() {
                     if (!showingSettings && !showingSetup) buildUi(); // switch to the "now playing" view
                 }
             });
-            String msg = "Starting " + g.name + " on the lower screen" + (stereo ? " in 3D" : "") + ".";
+            String msg = onGlasses
+                    ? "Starting " + g.name + " in the glasses" + (stereo ? " in 3D" : "")
+                      + ", touch screen on the Thor's lower screen."
+                    : "Starting " + g.name + " on the lower screen" + (stereo ? " in 3D" : "") + ".";
             if (fixed) msg += " (Removed its own screen settings so it follows the glasses setup.)";
-            if (!prefs.getBoolean(KEY_SWAP_HINT, false)) {
+            if (onGlasses && !prefs.getBoolean(KEY_GLASSES_SWAP_HINT, false)) {
+                prefs.edit().putBoolean(KEY_GLASSES_SWAP_HINT, true).apply();
+                String k = keyName(prefs.getInt(KEY_SWAP_KEY, -1));
+                msg += "\nPress " + k + " in the game to swap the glasses and the lower screen. If they start "
+                        + "the wrong way round, press it once; Azahar remembers it.";
+            } else if (onGlasses) {
+                // the lower-screen hints below don't apply
+            } else if (!prefs.getBoolean(KEY_SWAP_HINT, false)) {
                 prefs.edit().putBoolean(KEY_SWAP_HINT, true).apply();
                 msg += "\nIf the lower screen shows the top screen, press Swap Screens once in Azahar. "
                         + "It stays right after that.";
@@ -3074,6 +3110,13 @@ public class MainActivity extends Activity {
      * the Thor's lower screen. Returns a problem to show, or null when it worked.
      */
     private String writeGlassesConfig(Display lower, boolean stereo, int depth, int layout) throws Exception {
+        return writeGlassesConfig(lower, stereo, depth, layout,
+                prefs.getInt(KEY_SWAP_KEY, -1) > 0 && screenState().glasses != null);
+    }
+
+    /** onGlasses: run the game on the glasses (lower screen as Azahar's second screen). */
+    private String writeGlassesConfig(Display lower, boolean stereo, int depth, int layout, boolean onGlasses)
+            throws Exception {
         ContentResolver cr = getContentResolver();
         Uri tree = treeUri();
         Uri ini = SafFiles.findConfigIni(cr, tree);
@@ -3084,7 +3127,7 @@ public class MainActivity extends Activity {
         String before = SafFiles.read(cr, ini);
         backup(before);
         AzaharConfig cfg = new AzaharConfig(before);
-        if (!prefs.contains(KEY_ORIG_CYCLE)) {
+        if (!prefs.contains(KEY_ORIG_CYCLE) && cfg.mode() != AzaharConfig.Mode.MODE_3D) {
             String current = cfg.layoutsToCycle();
             if (!current.equals(AzaharConfig.LAYOUT_CUSTOM)) {
                 prefs.edit().putString(KEY_ORIG_CYCLE, current).apply();
@@ -3100,10 +3143,17 @@ public class MainActivity extends Activity {
                 prefs.edit().putInt(KEY_LOWER_W, w).putInt(KEY_LOWER_H, h).apply();
             }
         }
-        cfg.apply3D(depth, w, h, stereo, layout);
+        if (onGlasses) {
+            cfg.apply3DOnGlasses(depth, stereo, layout);
+            // Cycle Layouts (the refresh button) must land on the same layout again.
+            cfg.setLayoutsToCycle(AzaharConfig.glassesLayoutOption(layout));
+        } else {
+            cfg.apply3D(depth, w, h, stereo, layout);
+            cfg.setLayoutsToCycle(AzaharConfig.LAYOUT_CUSTOM);
+        }
         cfg.setResolution(prefs.getInt(KEY_RES_3D, DEFAULT_RES_3D));
-        cfg.setLayoutsToCycle(AzaharConfig.LAYOUT_CUSTOM);
         applyRefreshKey(cfg);
+        applySwapKey(cfg);
         String after = cfg.toText();
         if (!after.equals(before)) SafFiles.write(cr, ini, after);
         if (new AzaharConfig(SafFiles.read(cr, ini)).mode() != AzaharConfig.Mode.MODE_3D) {
@@ -3347,15 +3397,17 @@ public class MainActivity extends Activity {
         String before = SafFiles.read(cr, ini);
         backup(before);
         AzaharConfig cfg = new AzaharConfig(before);
+        boolean wasGlasses = cfg.mode() == AzaharConfig.Mode.MODE_3D;
         cfg.apply2D(layout);
         cfg.setResolution(prefs.getInt(KEY_RES_2D, DEFAULT_RES_2D));
         if (prefs.contains(KEY_ORIG_CYCLE)) {
             cfg.setLayoutsToCycle(prefs.getString(KEY_ORIG_CYCLE, ""));
             prefs.edit().remove(KEY_ORIG_CYCLE).apply();
-        } else if (AzaharConfig.LAYOUT_CUSTOM.equals(cfg.layoutsToCycle())) {
+        } else if (wasGlasses || AzaharConfig.LAYOUT_CUSTOM.equals(cfg.layoutsToCycle())) {
             cfg.setLayoutsToCycle("");
         }
         restoreCycleHotkey(cfg);
+        restoreSwapKey(cfg);
         String after = cfg.toText();
         if (!after.equals(before)) SafFiles.write(cr, ini, after);
         if (new AzaharConfig(SafFiles.read(cr, ini)).mode() != AzaharConfig.Mode.MODE_2D) {
@@ -3366,12 +3418,12 @@ public class MainActivity extends Activity {
 
     /** Closes Azahar so it reads the new settings next time it opens. */
     private void closeAzahar() {
-        ScreenState s = screenState();
-        if (s.lower != null) {
+        Display target = gameScreen();
+        if (target != null) {
             Intent cover = new Intent(this, CoverActivity.class);
             cover.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
             ActivityOptions opts = ActivityOptions.makeBasic();
-            opts.setLaunchDisplayId(s.lower.getDisplayId());
+            opts.setLaunchDisplayId(target.getDisplayId());
             try {
                 startActivity(cover, opts.toBundle());
                 return;
@@ -3394,10 +3446,20 @@ public class MainActivity extends Activity {
      * to the game on the lower screen (by opening and closing an invisible screen there), so the
      * refresh button goes straight to Azahar. The game pauses for a blink while that happens.
      */
+    /** The screen Azahar's game runs on in glasses mode: the glasses or the lower screen. */
+    private Display gameScreen() {
+        ScreenState s = screenState();
+        if (prefs.getBoolean(KEY_GAME_ON_LOWER, false) && prefs.getBoolean(KEY_GAME_ON_GLASSES, false)
+                && s.glasses != null) {
+            return s.glasses;
+        }
+        return s.lower;
+    }
+
     private void giveControlsBackToGame() {
         if (!prefs.getBoolean(KEY_GAME_ON_LOWER, false) || !prefs.getBoolean(KEY_RETURN_CONTROLS, true)) return;
         if (currentMode() != AzaharConfig.Mode.MODE_3D) return;
-        Display lower = screenState().lower;
+        Display lower = gameScreen();
         if (lower == null) return;
         try {
             Intent i = new Intent(this, ReturnFocusActivity.class);
@@ -3428,6 +3490,23 @@ public class MainActivity extends Activity {
         prefs.edit().remove(KEY_ORIG_HOTKEY).apply();
     }
 
+    /** In glasses mode: bind Swap Screens to the chosen button, remembering what it was. */
+    private void applySwapKey(AzaharConfig cfg) {
+        int key = prefs.getInt(KEY_SWAP_KEY, -1);
+        if (key <= 0) return;
+        if (!prefs.contains(KEY_ORIG_SWAP)) {
+            prefs.edit().putString(KEY_ORIG_SWAP, cfg.swapHotkey()).apply();
+        }
+        cfg.setSwapHotkey(AzaharConfig.buttonBinding(key));
+    }
+
+    /** In 2D: put Swap Screens back to the user's own hotkey. */
+    private void restoreSwapKey(AzaharConfig cfg) {
+        if (!prefs.contains(KEY_ORIG_SWAP)) return;
+        cfg.setSwapHotkey(prefs.getString(KEY_ORIG_SWAP, ""));
+        prefs.edit().remove(KEY_ORIG_SWAP).apply();
+    }
+
     private static String keyName(int keyCode) {
         switch (keyCode) {
             case KeyEvent.KEYCODE_BUTTON_THUMBL: return "L3 (left stick click)";
@@ -3446,16 +3525,26 @@ public class MainActivity extends Activity {
     }
 
     private void refreshKeyMenu() {
-        final int current = prefs.getInt(KEY_REFRESH_KEY, -1);
+        keyMenu(false);
+    }
+
+    private void swapKeyMenu() {
+        keyMenu(true);
+    }
+
+    private void keyMenu(final boolean swap) {
+        final int current = prefs.getInt(swap ? KEY_SWAP_KEY : KEY_REFRESH_KEY, -1);
         String[] items = current > 0
-                ? new String[] {"Choose a different button", "Don't use a refresh button"}
+                ? new String[] {"Choose a different button", swap ? "Don't use a swap button" : "Don't use a refresh button"}
                 : new String[] {"Choose a button"};
         new AlertDialog.Builder(this)
-                .setTitle("Refresh button (3D only)")
+                .setTitle(swap ? "Swap Screens button (glasses only)" : "Refresh button (3D only)")
                 .setItems(items, new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int which) {
                         if (which == 0) {
-                            captureRefreshKey();
+                            captureKey(swap);
+                        } else if (swap) {
+                            setSwapKey(-1);
                         } else {
                             setRefreshKey(-1);
                         }
@@ -3465,14 +3554,22 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    /** Waits for a button press on the Thor and uses that button. */
     private void captureRefreshKey() {
+        captureKey(false);
+    }
+
+    /** Waits for a button press on the Thor and uses that button. */
+    private void captureKey(final boolean swap) {
         final int[] downKey = {-1};
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("Press the button to use")
-                .setMessage("Press the Thor button that should apply the depth slider while you play in 3D. "
-                        + "Pick one your games don't use, like L3 or R3 (clicking a stick).\n\n"
-                        + "It only does this in 3D. Switching to 2D puts your Cycle Layouts hotkey back.")
+                .setMessage(swap
+                        ? "Press the Thor button that should swap the glasses and the lower screen while you "
+                          + "play. Pick one your games don't use, like L3 or R3 (clicking a stick).\n\n"
+                          + "It's only set in glasses mode. Switching to 2D puts your own Swap Screens hotkey back."
+                        : "Press the Thor button that should apply the depth slider while you play in 3D. "
+                          + "Pick one your games don't use, like L3 or R3 (clicking a stick).\n\n"
+                          + "It only does this in 3D. Switching to 2D puts your Cycle Layouts hotkey back.")
                 .setNegativeButton("Cancel", null)
                 .create();
         dialog.setOnKeyListener(new DialogInterface.OnKeyListener() {
@@ -3489,7 +3586,7 @@ public class MainActivity extends Activity {
                 }
                 if (event.getAction() == KeyEvent.ACTION_UP && downKey[0] == code) {
                     d.dismiss();
-                    confirmRefreshKey(code);
+                    confirmKey(swap, code);
                 }
                 return true; // the A that opened this dialog doesn't count
             }
@@ -3497,24 +3594,89 @@ public class MainActivity extends Activity {
         dialog.show();
     }
 
-    private void confirmRefreshKey(final int code) {
+    private void confirmKey(final boolean swap, final int code) {
+        int other = prefs.getInt(swap ? KEY_REFRESH_KEY : KEY_SWAP_KEY, -1);
+        if (other == code) {
+            new AlertDialog.Builder(this)
+                    .setTitle(keyName(code) + " is taken")
+                    .setMessage(keyName(code) + " is already your " + (swap ? "refresh" : "Swap Screens")
+                            + " button. Pick a different one.")
+                    .setPositiveButton("Pick another", new DialogInterface.OnClickListener() {
+                        @Override public void onClick(DialogInterface d, int w) { captureKey(swap); }
+                    })
+                    .setNegativeButton("Cancel", null)
+                    .show();
+            return;
+        }
         AzaharConfig cfg = readConfig();
-        List<String> used = cfg == null ? new ArrayList<String>() : cfg.controlsUsingButton(code);
+        List<String> used = new ArrayList<>();
+        if (cfg != null) {
+            for (String k : cfg.controlsUsingButton(code,
+                    swap ? AzaharConfig.HOTKEY_SWAP : AzaharConfig.HOTKEY_CYCLE_LAYOUT)) {
+                // Our own other button shows up here while glasses mode is on; that's handled above.
+                if (!k.equals(swap ? AzaharConfig.HOTKEY_CYCLE_LAYOUT : AzaharConfig.HOTKEY_SWAP)) used.add(k);
+            }
+        }
         if (used.isEmpty()) {
-            setRefreshKey(code);
+            if (swap) setSwapKey(code); else setRefreshKey(code);
             return;
         }
         new AlertDialog.Builder(this)
                 .setTitle(keyName(code) + " is already used")
                 .setMessage("Azahar already uses " + keyName(code) + " for: " + TextUtils.join(", ", used)
-                        + ".\n\nIn 3D it would refresh the settings instead of doing that. Use it anyway?")
+                        + ".\n\nIn glasses mode it would " + (swap ? "swap the screens" : "refresh the settings")
+                        + " instead of doing that. Use it anyway?")
                 .setPositiveButton("Use it", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int w) { setRefreshKey(code); }
+                    @Override public void onClick(DialogInterface d, int w) {
+                        if (swap) setSwapKey(code); else setRefreshKey(code);
+                    }
                 })
                 .setNegativeButton("Pick another", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int w) { captureRefreshKey(); }
+                    @Override public void onClick(DialogInterface d, int w) { captureKey(swap); }
                 })
                 .show();
+    }
+
+    /** Saves the swap button; if Azahar is in glasses mode right now, writes the binding there too. */
+    private void setSwapKey(int code) {
+        if (code > 0) {
+            prefs.edit().putInt(KEY_SWAP_KEY, code).apply();
+        } else {
+            prefs.edit().remove(KEY_SWAP_KEY).apply();
+        }
+        String note = "";
+        if (hasFolderAccess()) {
+            try {
+                ContentResolver cr = getContentResolver();
+                Uri ini = SafFiles.findConfigIni(cr, treeUri());
+                if (ini != null) {
+                    String before = SafFiles.read(cr, ini);
+                    AzaharConfig cfg = new AzaharConfig(before);
+                    if (cfg.mode() == AzaharConfig.Mode.MODE_3D) {
+                        if (code > 0) applySwapKey(cfg); else restoreSwapKey(cfg);
+                        String after = cfg.toText();
+                        if (!after.equals(before)) {
+                            backup(before);
+                            SafFiles.write(cr, ini, after);
+                        }
+                    }
+                    String enable = cfg.get(AzaharConfig.CONTROLS, "hotkey_enable");
+                    if (code > 0 && enable != null && !enable.trim().isEmpty()) {
+                        note = " You have a Hotkey Enable button set in Azahar, so hold it while pressing "
+                                + keyName(code) + ".";
+                    }
+                }
+            } catch (Exception e) {
+                status("Couldn't save it to Azahar: " + e.getMessage(), BAD);
+                refreshButtons();
+                return;
+            }
+        }
+        refreshButtons();
+        status(code > 0
+                ? "Swap Screens button set to " + keyName(code) + ". From the next game you start, glasses games "
+                  + "run in the glasses and " + keyName(code) + " swaps them with the lower screen." + note
+                : "No swap button. Glasses games run on the lower screen again from the next game you start.", GOOD);
     }
 
     /** Saves the choice; if Azahar is in 3D right now, writes it there too. */

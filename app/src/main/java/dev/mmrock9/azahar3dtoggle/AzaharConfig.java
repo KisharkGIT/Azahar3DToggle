@@ -39,6 +39,11 @@ public final class AzaharConfig {
     static final String SECONDARY_BOTTOM = "2";
     /** Azahar's "Large Screen" second-display layout: big top screen, small bottom screen. */
     static final String SECONDARY_LARGE = "7";
+    /** The second screen shows whichever 3DS screen the main one doesn't, so Swap Screens flips both. */
+    static final String SECONDARY_OPPOSITE = "4";
+    /** render_3d_which_display: 3D only on the screen Azahar runs on (the glasses, when the game is there). */
+    static final String WHICH_PRIMARY = "2";
+    static final String WHICH_SECONDARY = "3";
 
     /** What the glasses show. */
     public static final int GLASSES_FULL = 0; // the top screen, filling the view
@@ -65,6 +70,8 @@ public final class AzaharConfig {
     static final String CONTROLS = "Controls";
     /** Azahar's Cycle Layouts hotkey binding, e.g. "engine:gamepad,code:107". */
     static final String HOTKEY_CYCLE_LAYOUT = "hotkey_cycle_layout";
+    /** Azahar's Swap Screens hotkey binding. */
+    static final String HOTKEY_SWAP = "hotkey_swap";
     public static final int RESOLUTION_AUTO = 0;
 
     /**
@@ -110,7 +117,7 @@ public final class AzaharConfig {
 
     public Mode mode() {
         String which = get(RENDERER, WHICH_DISPLAY);
-        if ("3".equals(which)) return Mode.MODE_3D;
+        if (WHICH_SECONDARY.equals(which) || WHICH_PRIMARY.equals(which)) return Mode.MODE_3D;
         if (which == null || which.isEmpty() || "0".equals(which)) return Mode.MODE_2D;
         return Mode.CUSTOM;
     }
@@ -174,6 +181,37 @@ public final class AzaharConfig {
         setRect("custom_portrait_bottom_", port);
     }
 
+    /**
+     * Glasses mode with the game running on the glasses themselves: the glasses are Azahar's main
+     * screen (top screen, or both screens) and the Thor's lower screen is its second screen,
+     * showing the other 3DS screen (touch still works there). Unlike {@link #apply3D}, Azahar's
+     * Swap Screens then trades what the glasses and the lower screen show, even in 3D.
+     */
+    public void apply3DOnGlasses(int depth, boolean stereo, int glassesLayout) {
+        set(RENDERER, WHICH_DISPLAY, WHICH_PRIMARY);
+        set(RENDERER, STEREO_MODE, stereo ? "2" : "0");
+        set(RENDERER, DISABLE_RIGHT_EYE, "false");
+        set(RENDERER, SECOND_LAYER_OPACITY, "100");
+        setDepth(depth);
+
+        set(LAYOUT, SWAP, "false");
+        set(LAYOUT, ENABLE_SECONDARY, "true");
+        set(LAYOUT, SECONDARY_LAYOUT, SECONDARY_OPPOSITE);
+        set(LAYOUT, LAYOUT_OPTION, glassesLayoutOption(glassesLayout));
+        set(LAYOUT, PORTRAIT_LAYOUT_OPTION, "0");
+    }
+
+    /** Azahar's layout_option for the glasses when the game runs on them. */
+    public static String glassesLayoutOption(int glassesLayout) {
+        return glassesLayout == GLASSES_BOTH ? LAYOUT_LARGE : LAYOUT_SINGLE;
+    }
+
+    /** True when glasses mode runs the game on the glasses (written by apply3DOnGlasses). */
+    public boolean gameOnGlasses() {
+        String v = get(RENDERER, WHICH_DISPLAY);
+        return v != null && WHICH_PRIMARY.equals(v.trim());
+    }
+
     /** Normal Thor play: top screen on the Thor's top screen, touch screen on the lower screen. */
     public void apply2D() {
         apply2D(GLASSES_FULL);
@@ -188,7 +226,9 @@ public final class AzaharConfig {
         set(RENDERER, WHICH_DISPLAY, "0");
         set(LAYOUT, SWAP, "false");
         set(LAYOUT, ENABLE_SECONDARY, "true");
-        set(LAYOUT, SECONDARY_LAYOUT, SECONDARY_BOTTOM);
+        // The bottom screen while Swap Screens is off (same picture as "bottom only"); swapping
+        // then trades the two Thor screens instead of showing the touch screen twice.
+        set(LAYOUT, SECONDARY_LAYOUT, SECONDARY_OPPOSITE);
         set(LAYOUT, LAYOUT_OPTION, layout == GLASSES_BOTH ? LAYOUT_LARGE : LAYOUT_SINGLE);
         set(LAYOUT, PORTRAIT_LAYOUT_OPTION, "0");
     }
@@ -196,7 +236,11 @@ public final class AzaharConfig {
     /** Changes only the layout choice, for whichever mode Azahar is set to now. */
     public void applyLayout(int layout) {
         Mode m = mode();
-        if (m == Mode.MODE_3D) {
+        if (m == Mode.MODE_3D && gameOnGlasses()) {
+            // The refresh button cycles through just the current layout, so keep the two together.
+            set(LAYOUT, LAYOUT_OPTION, glassesLayoutOption(layout));
+            set(LAYOUT, LAYOUTS_TO_CYCLE, glassesLayoutOption(layout));
+        } else if (m == Mode.MODE_3D) {
             set(LAYOUT, SECONDARY_LAYOUT, layout == GLASSES_BOTH ? SECONDARY_LARGE : SECONDARY_TOP);
         } else if (m == Mode.MODE_2D) {
             set(LAYOUT, LAYOUT_OPTION, layout == GLASSES_BOTH ? LAYOUT_LARGE : LAYOUT_SINGLE);
@@ -227,8 +271,22 @@ public final class AzaharConfig {
         set(CONTROLS, HOTKEY_CYCLE_LAYOUT, binding == null ? "" : binding.trim());
     }
 
+    public String swapHotkey() {
+        String v = get(CONTROLS, HOTKEY_SWAP);
+        return v == null ? "" : v.trim();
+    }
+
+    public void setSwapHotkey(String binding) {
+        set(CONTROLS, HOTKEY_SWAP, binding == null ? "" : binding.trim());
+    }
+
     /** Names of [Controls] settings already bound to this button (other than Cycle Layouts). */
     public List<String> controlsUsingButton(int keyCode) {
+        return controlsUsingButton(keyCode, HOTKEY_CYCLE_LAYOUT);
+    }
+
+    /** Names of [Controls] settings already bound to this button, other than {@code except}. */
+    public List<String> controlsUsingButton(int keyCode, String except) {
         List<String> out = new ArrayList<>();
         int[] range = sectionRange(CONTROLS);
         if (range == null) return out;
@@ -239,7 +297,7 @@ public final class AzaharConfig {
             if (eq < 0) continue;
             String key = t.substring(0, eq).trim();
             String value = t.substring(eq + 1).trim();
-            if (key.equals(HOTKEY_CYCLE_LAYOUT) || !value.startsWith("engine:gamepad")) continue;
+            if (key.equals(except) || !value.startsWith("engine:gamepad")) continue;
             for (String part : value.split(",")) {
                 if (part.trim().equals("code:" + keyCode)) {
                     out.add(key);
@@ -258,6 +316,10 @@ public final class AzaharConfig {
 
     /** GLASSES_BOTH when the glasses show both screens, otherwise GLASSES_FULL. */
     public int glassesLayout() {
+        if (gameOnGlasses()) {
+            String o = get(LAYOUT, LAYOUT_OPTION);
+            return o != null && LAYOUT_LARGE.equals(o.trim()) ? GLASSES_BOTH : GLASSES_FULL;
+        }
         String v = get(LAYOUT, SECONDARY_LAYOUT);
         return v != null && SECONDARY_LARGE.equals(v.trim()) ? GLASSES_BOTH : GLASSES_FULL;
     }

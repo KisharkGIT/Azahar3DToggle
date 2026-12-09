@@ -87,6 +87,9 @@ user folder, so settings and saves are the same.
 
 ## Notes
 
+- **Swap Screens button:** Settings > Glasses > Swap Screens button. With one set, glasses games run
+  in the glasses (the Thor's lower screen is Azahar's second screen, touch still works), and the
+  button trades the glasses and the lower screen mid-game, in 3D too. 2D gets your own hotkey back.
 - **Per-game menu:** hold a game (or press Y) for its own depth, layout and sound, and
   "Add to home screen", a shortcut that starts the game straight in glasses mode.
 - **Save backups:** Settings > Save backups zips every game save into `<Azahar folder>/backups`,
