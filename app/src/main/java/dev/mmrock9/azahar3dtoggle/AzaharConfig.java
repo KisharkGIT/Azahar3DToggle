@@ -27,17 +27,30 @@ public final class AzaharConfig {
     /** Depth, 0-255 (%). */
     static final String DEPTH = "factor_3d";
     static final String DISABLE_RIGHT_EYE = "disable_right_eye_render";
-    /** Swap Screens: true shows the bottom (touch) screen on the main display. */
+    /**
+     * Swap Screens. Both modes are built to work with this OFF, because Azahar restores its own
+     * private copy of Swap Screens when a game starts and ignores config.ini. Keeping the same
+     * value in both modes means switching modes never needs a swap press.
+     */
     static final String SWAP = "swap_screen";
-    /** Secondary Display Layout: 4 = Opposite Screen. */
+    /** Secondary Display Layout: 1 = Top Screen, 2 = Bottom Screen (fixed; ignore Swap Screens). */
     static final String SECONDARY_LAYOUT = "secondary_display_layout";
-    /** Landscape Screen Layout: 1 = Single Screen. */
+    static final String SECONDARY_TOP = "1";
+    static final String SECONDARY_BOTTOM = "2";
+    /** Landscape Screen Layout: 1 = Single Screen, 5 = Custom Layout (Android numbering). */
     static final String LAYOUT_OPTION = "layout_option";
+    static final String LAYOUT_SINGLE = "1";
+    static final String LAYOUT_CUSTOM = "5";
+    /** Portrait Screen Layout: 0 = Top Full Width, 1 = Custom Layout. */
+    static final String PORTRAIT_LAYOUT_OPTION = "portrait_layout_option";
     static final String ENABLE_SECONDARY = "enable_secondary_display";
+    /** Opacity of whichever screen is drawn second in a custom layout (100 = solid). */
+    static final String SECOND_LAYER_OPACITY = "custom_second_layer_opacity";
 
     /** Keys that, if set in a game's own settings file, stop the switch from applying to it. */
     static final String[] MODE_KEYS = {
-            WHICH_DISPLAY, STEREO_MODE, DISABLE_RIGHT_EYE, SWAP, SECONDARY_LAYOUT, LAYOUT_OPTION
+            WHICH_DISPLAY, STEREO_MODE, DISABLE_RIGHT_EYE, SWAP, SECONDARY_LAYOUT, LAYOUT_OPTION,
+            PORTRAIT_LAYOUT_OPTION
     };
 
     private final List<String> lines;
@@ -68,9 +81,8 @@ public final class AzaharConfig {
 
     public Mode mode() {
         String which = get(RENDERER, WHICH_DISPLAY);
-        boolean swap = isTrue(get(LAYOUT, SWAP));
-        if ("3".equals(which) && swap) return Mode.MODE_3D;
-        if ((which == null || which.isEmpty() || "0".equals(which)) && !swap) return Mode.MODE_2D;
+        if ("3".equals(which)) return Mode.MODE_3D;
+        if (which == null || which.isEmpty() || "0".equals(which)) return Mode.MODE_2D;
         return Mode.CUSTOM;
     }
 
@@ -91,22 +103,62 @@ public final class AzaharConfig {
         return Math.max(DEPTH_MIN, Math.min(DEPTH_MAX, depth));
     }
 
-    /** Glasses: 3D top screen on the second display, touch screen on the screen Azahar runs on. */
-    public void apply3D(int depth) {
+    /**
+     * Glasses: 3D top screen on the second display (the glasses), touch screen filling the screen
+     * Azahar runs on (the Thor's lower screen), all with Swap Screens off.
+     *
+     * The main screen uses a custom layout where the top and bottom screens share the same
+     * rectangle. With Swap Screens off Azahar draws the top screen first and the bottom screen
+     * over it, so only the touch screen shows, and touches map to it.
+     *
+     * @param screenW,screenH size of the Thor's lower screen in pixels (either orientation)
+     */
+    public void apply3D(int depth, int screenW, int screenH) {
         set(RENDERER, WHICH_DISPLAY, "3");
         set(RENDERER, STEREO_MODE, "2");
         set(RENDERER, DISABLE_RIGHT_EYE, "false");
+        set(RENDERER, SECOND_LAYER_OPACITY, "100");
         setDepth(depth);
-        set(LAYOUT, SWAP, "true");
-        set(LAYOUT, SECONDARY_LAYOUT, "4");
-        set(LAYOUT, LAYOUT_OPTION, "1");
+
+        set(LAYOUT, SWAP, "false");
         set(LAYOUT, ENABLE_SECONDARY, "true");
+        set(LAYOUT, SECONDARY_LAYOUT, SECONDARY_TOP);
+        set(LAYOUT, LAYOUT_OPTION, LAYOUT_CUSTOM);
+        set(LAYOUT, PORTRAIT_LAYOUT_OPTION, "1");
+
+        int longSide = Math.max(screenW, screenH);
+        int shortSide = Math.min(screenW, screenH);
+        int[] land = fitBottomScreen(longSide, shortSide);
+        int[] port = fitBottomScreen(shortSide, longSide);
+        setRect("custom_top_", land);
+        setRect("custom_bottom_", land);
+        setRect("custom_portrait_top_", port);
+        setRect("custom_portrait_bottom_", port);
     }
 
-    /** Normal Thor play: no 3D, top screen up top, touch screen on the Thor's lower screen. */
+    /** Normal Thor play: top screen on the Thor's top screen, touch screen on the lower screen. */
     public void apply2D() {
         set(RENDERER, WHICH_DISPLAY, "0");
         set(LAYOUT, SWAP, "false");
+        set(LAYOUT, ENABLE_SECONDARY, "true");
+        set(LAYOUT, SECONDARY_LAYOUT, SECONDARY_BOTTOM);
+        set(LAYOUT, LAYOUT_OPTION, LAYOUT_SINGLE);
+        set(LAYOUT, PORTRAIT_LAYOUT_OPTION, "0");
+    }
+
+    /** Largest 4:3 rectangle (the 3DS bottom screen is 320x240) centred in w x h: {x, y, w, h}. */
+    static int[] fitBottomScreen(int w, int h) {
+        double scale = Math.min(w / 320.0, h / 240.0);
+        int rw = (int) Math.floor(320 * scale);
+        int rh = (int) Math.floor(240 * scale);
+        return new int[] {(w - rw) / 2, (h - rh) / 2, rw, rh};
+    }
+
+    private void setRect(String prefix, int[] r) {
+        set(LAYOUT, prefix + "x", String.valueOf(r[0]));
+        set(LAYOUT, prefix + "y", String.valueOf(r[1]));
+        set(LAYOUT, prefix + "width", String.valueOf(r[2]));
+        set(LAYOUT, prefix + "height", String.valueOf(r[3]));
     }
 
     /** True if a per-game settings file overrides any key the switch relies on. */

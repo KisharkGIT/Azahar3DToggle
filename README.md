@@ -5,12 +5,21 @@ A tiny Android app for the AYN Thor that flips Azahar between two setups with on
 | | Azahar 3D | Azahar 2D |
 |---|---|---|
 | Render Stereoscopic 3D (`render_3d_which_display`) | On, Secondary Display Only (`3`) | Off (`0`) |
-| Swap Screens (`swap_screen`) | `true` | `false` |
 | Stereoscopic 3D Mode (`render_3d`) | Side by Side Full Width (`2`) | unchanged |
 | Disable Right Eye Render | `false` | unchanged |
 | Depth (`factor_3d`) | the app's 3D depth slider (0–255) | unchanged |
-| Secondary Display Layout | Opposite Screen (`4`) | unchanged |
-| Landscape Screen Layout | Single Screen (`1`) | unchanged |
+| Swap Screens (`swap_screen`) | `false` | `false` |
+| Second display (`secondary_display_layout`) | Top Screen (`1`), the glasses | Bottom Screen (`2`), the Thor's lower screen |
+| Main screen layout (`layout_option`) | Custom (`5`): touch screen filling the Thor's lower screen | Single Screen (`1`) |
+
+**Why Swap Screens stays off in both modes:** Azahar starts every game with its own saved copy of
+Swap Screens and ignores `config.ini`, so the app can't change it. Both layouts are built to work
+with Swap Screens off, so switching modes never needs a swap press. If the screens ever start
+backwards, press Swap Screens once in Azahar and it stays fixed.
+
+In 3D, Azahar runs on the Thor's lower screen. Its custom layout puts the top and bottom screens
+in the same rectangle (sized to the lower screen); with Swap Screens off Azahar draws the bottom
+screen last, so only the touch screen shows.
 
 It edits `config/config.ini` inside your Azahar user folder and leaves every other line alone.
 Values were checked against Azahar 2127.1's source.

@@ -64,6 +64,9 @@ public class MainActivity extends Activity {
     private static final String KEY_LOWER_NAME = "lower_screen_name";
     private static final String KEY_LOWER_ID = "lower_screen_id";
     private static final String KEY_DEPTH = "depth";
+    private static final String KEY_LOWER_W = "lower_screen_w";
+    private static final String KEY_LOWER_H = "lower_screen_h";
+    private static final String KEY_SWAP_HINT = "swap_hint_shown";
     private static final int DEFAULT_DEPTH = 100;
     private static final long UPDATE_CHECK_INTERVAL_MS = 30 * 60 * 1000L;
 
@@ -588,7 +591,12 @@ public class MainActivity extends Activity {
 
             int depth = depthBar.getProgress();
             AzaharConfig cfg = new AzaharConfig(before);
-            if (want3d) cfg.apply3D(depth); else cfg.apply2D();
+            if (want3d) {
+                int[] size = lowerScreenSize();
+                cfg.apply3D(depth, size[0], size[1]);
+            } else {
+                cfg.apply2D();
+            }
             String after = cfg.toText();
             if (!after.equals(before)) SafFiles.write(cr, ini, after);
             prefs.edit().putInt(KEY_DEPTH, depth).apply();
@@ -605,6 +613,11 @@ public class MainActivity extends Activity {
             String msg = want3d
                     ? "Azahar 3D is on at " + depth + "% depth. Put the glasses in 3D (double-press R1) before you start a game."
                     : "Azahar 2D is on. Normal Thor play.";
+            if (!prefs.getBoolean(KEY_SWAP_HINT, false)) {
+                prefs.edit().putBoolean(KEY_SWAP_HINT, true).apply();
+                msg += "\nIf the screens start backwards, press Swap Screens once in Azahar. "
+                        + "After that, switching between 3D and 2D never needs it.";
+            }
             if (overridden > 0) {
                 msg += "\nHeads up: " + overridden + (overridden == 1 ? " game has" : " games have")
                         + " its own screen settings (Application Settings) and won't follow this switch.";
@@ -755,6 +768,32 @@ public class MainActivity extends Activity {
                 .putInt(KEY_LOWER_ID, d.getDisplayId())
                 .apply();
         refreshButtons();
+    }
+
+    /**
+     * Pixel size of the Thor's lower screen, used to size the 3D layout. Uses the remembered
+     * lower screen, or the only other screen if there's just one; otherwise the last size seen.
+     */
+    private int[] lowerScreenSize() {
+        List<Display> candidates = otherScreens();
+        String savedName = prefs.getString(KEY_LOWER_NAME, null);
+        Display pick = null;
+        for (Display d : candidates) {
+            if (savedName != null && savedName.equals(d.getName())) pick = d;
+        }
+        if (pick == null && candidates.size() == 1) pick = candidates.get(0);
+        if (pick != null) {
+            Display.Mode m = pick.getMode();
+            int w = m.getPhysicalWidth();
+            int h = m.getPhysicalHeight();
+            // A very wide screen is the glasses, not the Thor's lower screen.
+            if (Math.max(w, h) <= 2000 && w > 0 && h > 0) {
+                prefs.edit().putInt(KEY_LOWER_W, w).putInt(KEY_LOWER_H, h).apply();
+                return new int[] {w, h};
+            }
+        }
+        // AYN Thor lower screen: 3.92" 1240 x 1080
+        return new int[] {prefs.getInt(KEY_LOWER_W, 1240), prefs.getInt(KEY_LOWER_H, 1080)};
     }
 
     /** Every usable screen except the main one (the Thor's top screen). */
