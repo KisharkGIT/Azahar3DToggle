@@ -97,6 +97,8 @@ public class MainActivity extends Activity {
     private static final String KEY_GLASSES_PROMPTS = "glasses_prompts";
     private static final String KEY_PREVIEW = "lower_preview";
     private static final String KEY_GLASSES_BANNER = "glasses_banner";
+    /** Master switch for the turning HOME Menu models (off: icons only). */
+    private static final String KEY_BANNERS_3D = "banners_3d";
     static final String ACTION_PLAY_GLASSES = "dev.mmrock9.azahar3dtoggle.PLAY_GLASSES";
     static final String EXTRA_URI = "game_uri";
     static final String EXTRA_NAME = "game_name";
@@ -720,7 +722,8 @@ public class MainActivity extends Activity {
                 n + (n == 1 ? " game" : " games") + " · " + folders + (folders == 1 ? " folder" : " folders")
                         + " · Azahar folder " + (hasFolderAccess() ? "set" : "not set"), PAGE_GAMES));
         root.addView(categoryTile(glyph("◫"), PAGE_SCREENS,
-                "Lower screen: " + (lower == null ? "Auto" : lower), PAGE_SCREENS));
+                "Lower screen: " + (lower == null ? "Auto" : lower)
+                        + " · 3D banners " + (prefs.getBoolean(KEY_BANNERS_3D, true) ? "on" : "off"), PAGE_SCREENS));
         root.addView(categoryTile(glyph("♪"), PAGE_SOUNDS,
                 "Menu sounds " + (prefs.getBoolean(KEY_MENU_SOUNDS, true) ? "on" : "off")
                         + " · game sounds " + (prefs.getBoolean(KEY_SOUNDS, true) ? "on" : "off"), PAGE_SOUNDS));
@@ -1000,10 +1003,17 @@ public class MainActivity extends Activity {
         addRow(root, open);
         addRow(root, toggleButton("Ask to switch modes when the glasses are plugged in or unplugged",
                 KEY_GLASSES_PROMPTS, true));
-        addRow(root, toggleButton("Show the selected game (and its 3D banner) on the Thor's lower screen",
-                KEY_PREVIEW, true));
-        addRow(root, toggleButton("In glasses mode, show the selected game's 3D banner in the glasses while you browse",
-                KEY_GLASSES_BANNER, true));
+        root.addView(section("Previews while you browse"), matchWrap());
+        addRow(root, toggleButton("3D banners: the turning HOME Menu model of the selected game "
+                + "(off: just its icon)", KEY_BANNERS_3D, true));
+        addRow(root, toggleButton("Show the selected game on the Thor's lower screen", KEY_PREVIEW, true));
+        if (prefs.getBoolean(KEY_BANNERS_3D, true)) {
+            addRow(root, toggleButton("In glasses mode, also show the 3D banner in the glasses",
+                    KEY_GLASSES_BANNER, true));
+        }
+        root.addView(setupText("Any game's banner can still be opened from its menu (hold it, or press Y): "
+                + "View 3D banner."), matchWrap());
+        root.addView(section("Other"), matchWrap());
         root.addView(setupText("\nFor glasses play:\n"
                 + "  •  Thor Settings > Video Output > \"Turn off handheld console's screen\" must be OFF.\n"
                 + "  •  AYN menu > Focus Mode on Auto works: the app hands the controls back to the game "
@@ -1335,6 +1345,10 @@ public class MainActivity extends Activity {
 
     private void requestBanner() {
         ui.removeCallbacks(loadBanner);
+        if (!prefs.getBoolean(KEY_BANNERS_3D, true)) {
+            if (preview != null) preview.showIcon();
+            return;
+        }
         if (preview == null && showcase == null) return;
         ui.postDelayed(loadBanner, 160);
     }
@@ -1344,7 +1358,8 @@ public class MainActivity extends Activity {
      * turning, in 3D when they're in 3D mode.
      */
     private void updateShowcase() {
-        boolean want = resumed && prefs.getBoolean(KEY_GLASSES_BANNER, true) && !showingSettings && !showingSetup
+        boolean want = resumed && prefs.getBoolean(KEY_BANNERS_3D, true)
+                && prefs.getBoolean(KEY_GLASSES_BANNER, true) && !showingSettings && !showingSetup
                 && grid != null && games != null && selectedPos >= 0 && selectedPos < games.size()
                 && cachedMode == AzaharConfig.Mode.MODE_3D;
         Display glasses = want ? screenState().glasses : null;
@@ -1546,11 +1561,15 @@ public class MainActivity extends Activity {
             mode.setBackground(chip);
         }
 
+        void showIcon() {
+            banner.setVisibility(View.GONE);
+            tile.setVisibility(View.VISIBLE);
+        }
+
         void showModel(String forUri, BannerModel m) {
             if (!forUri.equals(uri)) return;
             if (m == null) {
-                banner.setVisibility(View.GONE);
-                tile.setVisibility(View.VISIBLE);
+                showIcon();
                 return;
             }
             if (m != shownModel) {
