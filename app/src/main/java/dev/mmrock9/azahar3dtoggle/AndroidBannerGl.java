@@ -82,6 +82,8 @@ final class AndroidBannerGl implements BannerGl {
         GLES20.glBlendFuncSeparate(src, dst, srcAlpha, dstAlpha);
     }
     @Override public void cullFace(int mode) { GLES20.glCullFace(mode); }
+    @Override public void blendEquationSeparate(int mode, int modeAlpha) { GLES20.glBlendEquationSeparate(mode, modeAlpha); }
+    @Override public void blendColor(float r, float g, float b, float a) { GLES20.glBlendColor(r, g, b, a); }
     @Override public void polygonOffset(float factor, float units) { GLES20.glPolygonOffset(factor, units); }
     @Override public void drawArrays(int mode, int first, int count) { GLES20.glDrawArrays(mode, first, count); }
 }

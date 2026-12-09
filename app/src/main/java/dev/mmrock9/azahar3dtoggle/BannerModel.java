@@ -61,6 +61,9 @@ final class BannerModel {
         boolean blend;
         /** PICA blend factors (src/dst colour, src/dst alpha) and equations. */
         int blendSrc = 6, blendDst = 7, blendSrcA = 6, blendDstA = 7;
+        /** PICA blend equations: 0 add, 1 subtract, 2 reverse subtract, 3 min, 4 max. */
+        int blendEq, blendEqA;
+        float[] blendColor = {0, 0, 0, 0};
         boolean depthTest = true;
         /** Decals drawn on top of other surfaces are pulled toward the viewer by this much. */
         float polygonOffset;
@@ -736,11 +739,14 @@ final class BannerModel {
             Map<Integer, Long> blendCmds = commands(mt + 0x140, 6);
             if ((blendMode == 1 || blendMode == 2) && blendCmds.containsKey(0x101)) {
                 long fn = blendCmds.get(0x101);
+                mat.blendEq = (int) (fn & 7);
+                mat.blendEqA = (int) ((fn >> 8) & 7);
+                if (blendCmds.containsKey(0x103)) mat.blendColor = rgbaWord(blendCmds.get(0x103));
                 mat.blendSrc = (int) ((fn >> 16) & 0xF);
                 mat.blendDst = (int) ((fn >> 20) & 0xF);
                 mat.blendSrcA = (int) ((fn >> 24) & 0xF);
                 mat.blendDstA = (int) ((fn >> 28) & 0xF);
-                mat.blend = !(mat.blendSrc == 1 && mat.blendDst == 0);
+                mat.blend = !(mat.blendSrc == 1 && mat.blendDst == 0 && mat.blendEq == 0);
             }
 
             // Texture coordinators: SPICA's layout, falling back to 4 bytes later (older files)
@@ -1245,8 +1251,8 @@ final class BannerModel {
                             a = d[p] & 0xFF; r = g = bl = d[p + 1] & 0xFF;
                             p += 2;
                             break;
-                        case 6: // HILO8: two normal-map channels
-                            g = d[p] & 0xFF; r = d[p + 1] & 0xFF; bl = 255;
+                        case 6: // HILO8: two normal-map channels (like Citra)
+                            g = d[p] & 0xFF; r = d[p + 1] & 0xFF; bl = 0;
                             p += 2;
                             break;
                         case 7: // L8

@@ -365,6 +365,8 @@ final class BannerRenderer {
                 gl.enable(BannerGl.GL_BLEND);
                 gl.blendFuncSeparate(blendFactor(mat.blendSrc), blendFactor(mat.blendDst),
                         blendFactor(mat.blendSrcA), blendFactor(mat.blendDstA));
+                gl.blendEquationSeparate(blendEquation(mat.blendEq), blendEquation(mat.blendEqA));
+                gl.blendColor(mat.blendColor[0], mat.blendColor[1], mat.blendColor[2], mat.blendColor[3]);
             } else {
                 gl.disable(BannerGl.GL_BLEND);
             }
@@ -378,6 +380,7 @@ final class BannerRenderer {
         for (int i = 0; i < 6; i++) gl.disableVertexAttribArray(i);
         gl.bindBuffer(BannerGl.GL_ARRAY_BUFFER, 0);
         gl.disable(BannerGl.GL_BLEND);
+        gl.blendEquationSeparate(BannerGl.GL_FUNC_ADD, BannerGl.GL_FUNC_ADD);
         gl.disable(BannerGl.GL_CULL_FACE);
         gl.disable(BannerGl.GL_POLYGON_OFFSET_FILL);
         gl.depthMask(true);
@@ -393,6 +396,17 @@ final class BannerRenderer {
         gl.bindBuffer(BannerGl.GL_ARRAY_BUFFER, buffer);
         gl.enableVertexAttribArray(index);
         gl.vertexAttribPointer(index, size, 0, 0);
+    }
+
+    /** PICA blend equation to GL (min/max are GL_EXT_blend_minmax, on every phone GPU). */
+    static int blendEquation(int pica) {
+        switch (pica) {
+            case 1: return 0x800A; // GL_FUNC_SUBTRACT
+            case 2: return 0x800B; // GL_FUNC_REVERSE_SUBTRACT
+            case 3: return 0x8007; // GL_MIN
+            case 4: return 0x8008; // GL_MAX
+            default: return BannerGl.GL_FUNC_ADD;
+        }
     }
 
     static int blendFactor(int pica) {

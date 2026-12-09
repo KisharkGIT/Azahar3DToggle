@@ -1891,8 +1891,20 @@ public class MainActivity extends Activity {
                     try (java.io.OutputStream out = cr.openOutputStream(saved, "w")) {
                         out.write(banner);
                     }
-                    msg = "Saved " + name + ".bnr (" + Math.max(1, banner.length / 1024) + " KB) to "
-                            + prettyFolder(tree) + "/banners. Share it to send it.";
+                    // A text copy too: chat apps that refuse unknown files take a .txt
+                    Uri text = android.provider.DocumentsContract.createDocument(cr, dirUri,
+                            "text/plain", name + " banner.txt");
+                    if (text != null) {
+                        try (java.io.OutputStream out = cr.openOutputStream(text, "w")) {
+                            String header = "Azahar 3D Toggle banner file (base64 of the game's ExeFS banner)\n"
+                                    + "Game: " + g.name + "\nBytes: " + banner.length + "\n\n";
+                            out.write(header.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                            out.write(android.util.Base64.encode(banner, android.util.Base64.DEFAULT));
+                        }
+                        saved = text;
+                    }
+                    msg = "Saved " + name + ".bnr and \"" + name + " banner.txt\" to "
+                            + prettyFolder(tree) + "/banners. Sharing the .txt (it attaches anywhere).";
                 } catch (Exception e) {
                     msg = "Couldn't save the banner: " + e.getMessage();
                 }
@@ -1903,7 +1915,7 @@ public class MainActivity extends Activity {
                         info.setText(m);
                         if (file == null) return;
                         Intent send = new Intent(Intent.ACTION_SEND);
-                        send.setType("application/octet-stream");
+                        send.setType("text/plain");
                         send.putExtra(Intent.EXTRA_STREAM, file);
                         send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                         try {
