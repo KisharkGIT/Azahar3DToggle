@@ -7,9 +7,6 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Closes Azahar (only while it's hidden) so it re-reads its settings when a game starts. -->
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
-    <!-- Optional, granted once with ADB: lets the app flip the Thor's "Turn off handheld
-         console's screen" switch for glasses games. Nothing else uses it. -->
-    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
 
     <!-- Lets this app see and open Azahar (Android hides other apps by default). -->
     <queries>

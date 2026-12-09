@@ -5,8 +5,6 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.ActivityOptions;
 import android.app.AlertDialog;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.DialogInterface;
@@ -105,17 +103,6 @@ public class MainActivity extends Activity {
     private static final String KEY_FIX_AT_LAUNCH = "fix_games_at_launch";
     private static final String KEY_ORIG_CYCLE = "original_layouts_to_cycle";
     private static final String KEY_REFRESH_HINT = "refresh_hint_shown";
-    // The Thor's "Turn off handheld console's screen" switch, once learned
-    private static final String KEY_THOR_TABLE = "thor_table";
-    private static final String KEY_THOR_NAME = "thor_name";
-    private static final String KEY_THOR_VAL_SCREENS_OFF = "thor_value_switch_on";
-    private static final String KEY_THOR_VAL_SCREENS_ON = "thor_value_switch_off";
-    private static final String KEY_THOR_ENABLED = "thor_enabled";
-    private static final String KEY_THOR_RESTORE = "thor_restore";
-    private static final String KEY_THOR_OVERRIDING = "thor_overriding";
-    private static final String KEY_THOR_OVERRIDE_AT = "thor_override_at";
-    private static final String KEY_THOR_LEARNING = "thor_learning";
-    private static final String NULL_VALUE = "<no value>";
     private static final int DEFAULT_RES_3D = 3;
     private static final int DEFAULT_RES_2D = 4;
     private static final int MAX_RES_CHOICE = 6;
@@ -166,6 +153,7 @@ public class MainActivity extends Activity {
     private GridView grid;
     private GameAdapter adapter;
     private int selectedPos = -1;
+    private View modeToggle;
     private TextView seg2d;
     private TextView seg3d;
     private TextView selName;
@@ -176,6 +164,9 @@ public class MainActivity extends Activity {
     private TextView soundsButton;
     private TextView soundsFolderButton;
     private float pulseValue;
+    /** Presses this soon after the screen comes up are leftovers (e.g. the A that opened the app). */
+    private long readyAt;
+    private static final long IGNORE_PRESSES_MS = 700;
     private LinearLayout emptyBox;
     private TextView emptyText;
     private TextView emptyButton;
@@ -185,8 +176,6 @@ public class MainActivity extends Activity {
     private TextView lowerButton;
     private TextView fixAtLaunchButton;
     private TextView fixGamesButton;
-    private TextView thorButton;
-    private DisplayManager.DisplayListener unplugListener;
     private LinearLayout gameFoldersBox;
     private View stereoOn;
     private View stereoOff;
@@ -211,15 +200,17 @@ public class MainActivity extends Activity {
         if (games == null) games = GameLibrary.loadCache(this);
         buildUi();
         handleInstallStatus(getIntent());
-        watchForGlassesUnplug();
+        forgetThorSwitch();
     }
 
-    @Override
-    protected void onDestroy() {
-        super.onDestroy();
-        if (unplugListener != null) {
-            ((DisplayManager) getSystemService(Context.DISPLAY_SERVICE)).unregisterDisplayListener(unplugListener);
+    /** 1.7-2.0 could learn the Thor's screen-off switch; that's gone, so drop what it saved. */
+    private void forgetThorSwitch() {
+        SharedPreferences.Editor e = prefs.edit();
+        for (String k : prefs.getAll().keySet()) {
+            if (k.startsWith("thor_")) e.remove(k);
         }
+        e.apply();
+        new File(getFilesDir(), "settings-snapshot.json").delete();
     }
 
     @Override
@@ -238,10 +229,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        readyAt = android.os.SystemClock.uptimeMillis() + IGNORE_PRESSES_MS;
         refresh();
         checkForUpdate(false);
         if (System.currentTimeMillis() - lastScan > RESCAN_INTERVAL_MS) rescan();
-        if (prefs.getBoolean(KEY_THOR_LEARNING, false)) finishThorLearn();
         startPulse();
     }
 
@@ -262,6 +253,7 @@ public class MainActivity extends Activity {
         super.onWindowFocusChanged(hasFocus);
         // The cursor only breathes while this screen has the controls (like the 3DS menu).
         if (hasFocus) {
+            readyAt = Math.max(readyAt, android.os.SystemClock.uptimeMillis() + IGNORE_PRESSES_MS);
             startPulse();
         } else {
             stopPulse();
@@ -336,8 +328,11 @@ public class MainActivity extends Activity {
             seg.setPadding(dp(12), dp(6), dp(12), dp(6));
             toggle.addView(seg, wrap());
         }
+        toggle.setFocusedByDefault(false);
+        modeToggle = toggle;
         toggle.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
+                if (tooSoon()) return;
                 confirmSwitch(currentMode() != AzaharConfig.Mode.MODE_3D);
             }
         });
@@ -346,7 +341,7 @@ public class MainActivity extends Activity {
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
         titles.setPadding(dp(14), 0, dp(8), 0);
-        titles.addView(text("3D Games", 22, TEXT, true), wrap());
+        titles.addView(text("Games", 22, TEXT, true), wrap());
         subtitle = text("", 13, SUBTEXT, false);
         subtitle.setSingleLine(!wide ? false : true);
         titles.addView(subtitle, wrap());
@@ -402,6 +397,7 @@ public class MainActivity extends Activity {
         startButton.setBackground(cardBackgroundFilled(ACCENT_3D));
         startButton.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
+                if (tooSoon()) return;
                 if (games != null && selectedPos >= 0 && selectedPos < games.size()) {
                     launchGame(games.get(selectedPos));
                 }
@@ -424,6 +420,7 @@ public class MainActivity extends Activity {
         grid.setClipToPadding(false);
         grid.setSelector(new ColorDrawable(0x00000000));
         grid.setFocusable(true);
+        grid.setFocusedByDefault(true); // the controller starts on your games, not the 2D/3D toggle
         adapter = new GameAdapter();
         grid.setAdapter(adapter);
         grid.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
@@ -436,6 +433,7 @@ public class MainActivity extends Activity {
         });
         grid.setOnItemClickListener(new AdapterView.OnItemClickListener() {
             @Override public void onItemClick(AdapterView<?> parent, View view, int position, long id) {
+                if (tooSoon()) return;
                 // Like a 3DS: the first tap picks the game, the second opens it. A opens right away.
                 if (grid.isInTouchMode() && position != selectedPos) {
                     selectGame(position, false);
@@ -628,14 +626,6 @@ public class MainActivity extends Activity {
         });
         addPair(row, lowerButton, openNow, true);
         root.addView(row, matchWrap());
-
-        thorButton = smallButton("");
-        thorButton.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { thorMenu(); }
-        });
-        LinearLayout.LayoutParams tl = matchWrap();
-        tl.setMargins(gap, gap, gap, 0);
-        root.addView(thorButton, tl);
 
         fixAtLaunchButton = smallButton("");
         fixAtLaunchButton.setOnClickListener(new View.OnClickListener() {
@@ -902,7 +892,6 @@ public class MainActivity extends Activity {
         lowerButton.setText("Lower screen: " + (lower == null ? "Auto" : lower));
         res3dButton.setText("Glasses: " + Screens.resolutionLabel(prefs.getInt(KEY_RES_3D, DEFAULT_RES_3D)));
         res2dButton.setText("Thor 2D: " + Screens.resolutionLabel(prefs.getInt(KEY_RES_2D, DEFAULT_RES_2D)));
-        thorButton.setText(thorLabel());
         soundsButton.setText("Sound when a game is selected: "
                 + (prefs.getBoolean(KEY_SOUNDS, true) ? "ON" : "OFF"));
         String sf = prefs.getString(KEY_SOUNDS_FOLDER, null);
@@ -1012,7 +1001,8 @@ public class MainActivity extends Activity {
                 if (games.get(i).uri.equals(selectedUri)) pos = i;
             }
             selectGame(pos, true);
-            if (getCurrentFocus() == null) grid.requestFocus();
+            View focus = getCurrentFocus();
+            if (focus == null || focus == modeToggle) grid.requestFocus();
             return;
         }
         selName.setText(scanning ? "Looking for games…" : "No games yet");
@@ -1307,15 +1297,44 @@ public class MainActivity extends Activity {
             status("Couldn't find Azahar on this device.", BAD);
             return;
         }
-        final boolean stereo = prefs.getInt(KEY_STEREO, 1) == 1;
-        ThorSetting.WriteResult screens = thorKeepScreensOn();
-        if (screens == ThorSetting.WriteResult.NEEDS_PERMISSION) {
-            status("The app couldn't keep the Thor's screens on: it still needs its one-time "
-                    + "permission (Settings ⚙ > Thor screens).", WARN);
+        // The 2D | 3D toggle decides how the game starts.
+        if (currentMode() == AzaharConfig.Mode.MODE_2D) {
+            startGame2D(g, pkg);
+            return;
         }
+        final boolean stereo = prefs.getInt(KEY_STEREO, 1) == 1;
         waitForScreens(stereo, new Runnable() {
             @Override public void run() { startGame(g, pkg, stereo); }
         });
+    }
+
+    /** Normal Thor play: the game opens on the top screen, touch screen on the lower screen. */
+    private void startGame2D(GameLibrary.Game g, String pkg) {
+        ui.removeCallbacks(saveDepthSoon);
+        depthSavePending = false;
+        try {
+            String problem = write2DConfig();
+            if (problem != null) {
+                status(problem, BAD);
+                return;
+            }
+            boolean fixed = false;
+            if (prefs.getBoolean(KEY_FIX_AT_LAUNCH, true) && g.programId != 0) {
+                fixed = fixOneGame(getContentResolver(), treeUri(), g.programId);
+            }
+            Intent cover = new Intent(this, CoverActivity.class);
+            cover.putExtra(CoverActivity.EXTRA_GAME_URI, g.uri);
+            cover.putExtra(CoverActivity.EXTRA_GAME_NAME, g.name);
+            cover.putExtra(CoverActivity.EXTRA_PACKAGE, pkg);
+            cover.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            ActivityOptions opts = ActivityOptions.makeBasic();
+            opts.setLaunchDisplayId(Display.DEFAULT_DISPLAY);
+            startActivity(cover, opts.toBundle());
+            status("Starting " + g.name + " in 2D on the Thor's screens."
+                    + (fixed ? " (Removed its own screen settings so it uses Single Screen.)" : ""), GOOD);
+        } catch (Exception e) {
+            status("Couldn't start the game: " + e.getMessage(), BAD);
+        }
     }
 
     private static final class ScreenState {
@@ -1350,11 +1369,9 @@ public class MainActivity extends Activity {
     /** What's stopping a 3D start right now, or null when the screens are ready. */
     private String screenProblem(ScreenState s, boolean stereo) {
         if (s.lower == null) {
-            if (prefs.getBoolean(KEY_THOR_OVERRIDING, false)) return "Turning the Thor's screens on…";
             return "The Thor's lower screen is off.\n\nIf the Thor turns its screens off when the "
                     + "glasses are plugged in, turn off Thor Settings > Video Output > "
-                    + "\"Turn off handheld console's screen\", or let this app do it for 3D games "
-                    + "(Settings ⚙ > Thor screens).";
+                    + "\"Turn off handheld console's screen\".";
         }
         if (s.glasses == null) return "Plug in your glasses.";
         if (stereo && !s.glasses3d) return "Double-press R1 on the glasses to switch them to 3D.";
@@ -1570,14 +1587,17 @@ public class MainActivity extends Activity {
         }
     }
 
+    private boolean tooSoon() {
+        return android.os.SystemClock.uptimeMillis() < readyAt;
+    }
+
     private void confirmSwitch(final boolean to3d) {
-        new AlertDialog.Builder(this)
+        AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle(to3d ? "Switch to 3D?" : "Switch to 2D?")
                 .setMessage((to3d
-                        ? "Azahar gets set up for the glasses: top screen in the glasses, touch "
-                          + "screen on the Thor's lower screen. Start games from this page so they "
-                          + "open on the lower screen."
-                        : "Azahar goes back to normal Thor play, so games from iiSU open in 2D.")
+                        ? "Games you start here open in 3D: top screen in the glasses, touch "
+                          + "screen on the Thor's lower screen."
+                        : "Games you start here (or from iiSU) open in normal Thor 2D.")
                         + "\n\nThis closes Azahar if it's open, so save your game first.")
                 .setPositiveButton(to3d ? "Switch to 3D" : "Switch to 2D",
                         new DialogInterface.OnClickListener() {
@@ -1591,6 +1611,9 @@ public class MainActivity extends Activity {
                         })
                 .setNegativeButton("Cancel", null)
                 .show();
+        // Start on Cancel, so pressing A twice can't switch modes by accident.
+        View cancel = dialog.getButton(DialogInterface.BUTTON_NEGATIVE);
+        if (cancel != null) cancel.requestFocus();
     }
 
     private void switchTo3D() {
@@ -1613,7 +1636,6 @@ public class MainActivity extends Activity {
             return;
         }
         closeAzahar();
-        thorKeepScreensOn();
         status("3D is on. Pick a game here and it opens on the Thor's lower screen, with the top "
                 + "screen in your glasses.", GOOD);
         refresh();
@@ -1627,28 +1649,10 @@ public class MainActivity extends Activity {
         }
         ui.removeCallbacks(saveDepthSoon);
         depthSavePending = false;
-        ContentResolver cr = getContentResolver();
         try {
-            Uri ini = SafFiles.findConfigIni(cr, treeUri());
-            if (ini == null) {
-                status("Couldn't find Azahar's config/config.ini.", BAD);
-                return;
-            }
-            String before = SafFiles.read(cr, ini);
-            backup(before);
-            AzaharConfig cfg = new AzaharConfig(before);
-            cfg.apply2D();
-            cfg.setResolution(prefs.getInt(KEY_RES_2D, DEFAULT_RES_2D));
-            if (prefs.contains(KEY_ORIG_CYCLE)) {
-                cfg.setLayoutsToCycle(prefs.getString(KEY_ORIG_CYCLE, ""));
-                prefs.edit().remove(KEY_ORIG_CYCLE).apply();
-            } else if (AzaharConfig.LAYOUT_CUSTOM.equals(cfg.layoutsToCycle())) {
-                cfg.setLayoutsToCycle("");
-            }
-            String after = cfg.toText();
-            if (!after.equals(before)) SafFiles.write(cr, ini, after);
-            if (new AzaharConfig(SafFiles.read(cr, ini)).mode() != AzaharConfig.Mode.MODE_2D) {
-                status("Azahar's settings didn't save as expected. Try again.", BAD);
+            String problem = write2DConfig();
+            if (problem != null) {
+                status(problem, BAD);
                 return;
             }
         } catch (Exception e) {
@@ -1656,12 +1660,32 @@ public class MainActivity extends Activity {
             return;
         }
         closeAzahar();
-        // Let Azahar close on the lower screen before the Thor maybe turns its screens off.
-        ui.postDelayed(new Runnable() {
-            @Override public void run() { thorRestore(); }
-        }, 2500);
-        status("Back to 2D. Open games from iiSU as usual.", GOOD);
+        status("2D is on. Games from here or from iiSU open on the Thor's screens.", GOOD);
         refresh();
+    }
+
+    /** Normal Thor play settings. Returns a problem to show, or null when it worked. */
+    private String write2DConfig() throws Exception {
+        ContentResolver cr = getContentResolver();
+        Uri ini = SafFiles.findConfigIni(cr, treeUri());
+        if (ini == null) return "Couldn't find Azahar's config/config.ini.";
+        String before = SafFiles.read(cr, ini);
+        backup(before);
+        AzaharConfig cfg = new AzaharConfig(before);
+        cfg.apply2D();
+        cfg.setResolution(prefs.getInt(KEY_RES_2D, DEFAULT_RES_2D));
+        if (prefs.contains(KEY_ORIG_CYCLE)) {
+            cfg.setLayoutsToCycle(prefs.getString(KEY_ORIG_CYCLE, ""));
+            prefs.edit().remove(KEY_ORIG_CYCLE).apply();
+        } else if (AzaharConfig.LAYOUT_CUSTOM.equals(cfg.layoutsToCycle())) {
+            cfg.setLayoutsToCycle("");
+        }
+        String after = cfg.toText();
+        if (!after.equals(before)) SafFiles.write(cr, ini, after);
+        if (new AzaharConfig(SafFiles.read(cr, ini)).mode() != AzaharConfig.Mode.MODE_2D) {
+            return "Azahar's settings didn't save as expected. Try again.";
+        }
+        return null;
     }
 
     /** Closes Azahar so it reads the new settings next time it opens. */
@@ -1685,272 +1709,6 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {
             }
         }
-    }
-
-    // ---- the Thor's screen switch ------------------------------------------------------------
-
-    private static String enc(String v) {
-        return v == null ? NULL_VALUE : v;
-    }
-
-    private static String dec(String v) {
-        return NULL_VALUE.equals(v) ? null : v;
-    }
-
-    private static boolean same(String a, String b) {
-        return a == null ? b == null : a.equals(b);
-    }
-
-    private boolean thorLearned() {
-        return prefs.contains(KEY_THOR_NAME) && prefs.contains(KEY_THOR_TABLE);
-    }
-
-    private String thorLabel() {
-        if (!thorLearned()) return "Keep the Thor's screens on for glasses games: Set up";
-        return "Keep the Thor's screens on for glasses games: "
-                + (prefs.getBoolean(KEY_THOR_ENABLED, false) ? "ON" : "OFF")
-                + "\n(the Thor goes back to turning them off when you tap 2D or unplug the glasses)";
-    }
-
-    private void thorMenu() {
-        if (!thorLearned()) {
-            startThorLearn();
-            return;
-        }
-        final boolean on = prefs.getBoolean(KEY_THOR_ENABLED, false);
-        String[] items = {
-                on ? "Turn off" : "Turn on",
-                "Set it up again",
-                "Show the one-time permission command"
-        };
-        new AlertDialog.Builder(this)
-                .setTitle("Thor screens for glasses games")
-                .setItems(items, new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int which) {
-                        if (which == 0) {
-                            if (on) thorRestore();
-                            prefs.edit().putBoolean(KEY_THOR_ENABLED, !on).apply();
-                            if (!on) testThorWrite();
-                            refreshButtons();
-                        } else if (which == 1) {
-                            startThorLearn();
-                        } else {
-                            showPermissionHelp();
-                        }
-                    }
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
-    }
-
-    private void startThorLearn() {
-        new AlertDialog.Builder(this)
-                .setTitle("Teach the app the Thor's screen switch")
-                .setMessage("1. Tap Start.\n"
-                        + "2. Open Thor Settings > Video Output.\n"
-                        + "3. Flip \"Turn off handheld console's screen\" once (either way).\n"
-                        + "4. Come back to this app.\n\n"
-                        + "The app compares Android's settings before and after, to find which one "
-                        + "that switch changes.")
-                .setPositiveButton("Start", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int w) {
-                        try {
-                            ThorSetting.saveSnapshot(MainActivity.this,
-                                    ThorSetting.snapshot(getContentResolver()));
-                            prefs.edit().putBoolean(KEY_THOR_LEARNING, true).apply();
-                            status("Now flip \"Turn off handheld console's screen\" in Thor Settings > "
-                                    + "Video Output, then come back here.", WARN);
-                        } catch (Exception e) {
-                            status("Couldn't read Android's settings: " + e.getMessage(), BAD);
-                        }
-                    }
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
-    }
-
-    private void finishThorLearn() {
-        final Map<String, String> before = ThorSetting.loadSnapshot(this);
-        if (before == null) {
-            prefs.edit().putBoolean(KEY_THOR_LEARNING, false).apply();
-            status("The screen-switch setup was interrupted. Start it again from Settings.", WARN);
-            return;
-        }
-        final List<ThorSetting.Change> changes = ThorSetting.diff(before, ThorSetting.snapshot(getContentResolver()));
-        if (changes.isEmpty()) {
-            new AlertDialog.Builder(this)
-                    .setTitle("Nothing changed yet")
-                    .setMessage("The app didn't see any Android setting change. Flip \"Turn off "
-                            + "handheld console's screen\" in Thor Settings > Video Output, then come "
-                            + "back. (If you did, the Thor keeps that switch somewhere apps can't see, "
-                            + "and the app can't control it.)")
-                    .setPositiveButton("OK, I'll flip it", null)
-                    .setNegativeButton("Stop", new DialogInterface.OnClickListener() {
-                        @Override public void onClick(DialogInterface d, int w) {
-                            prefs.edit().putBoolean(KEY_THOR_LEARNING, false).apply();
-                            ThorSetting.deleteSnapshot(MainActivity.this);
-                        }
-                    })
-                    .show();
-            return;
-        }
-        prefs.edit().putBoolean(KEY_THOR_LEARNING, false).apply();
-        ThorSetting.deleteSnapshot(this);
-        if (!showingSettings) showSettings(true);
-        if (changes.size() == 1) {
-            askSwitchState(changes.get(0));
-            return;
-        }
-        int n = Math.min(changes.size(), 12);
-        String[] labels = new String[n];
-        for (int i = 0; i < n; i++) labels[i] = changes.get(i).toString();
-        new AlertDialog.Builder(this)
-                .setTitle("Which one is the screen switch?")
-                .setItems(labels, new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int which) {
-                        askSwitchState(changes.get(which));
-                    }
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
-    }
-
-    private void askSwitchState(final ThorSetting.Change c) {
-        new AlertDialog.Builder(this)
-                .setTitle("Found it")
-                .setMessage("Setting: " + c + "\n\nIs \"Turn off handheld console's screen\" ON right now?")
-                .setPositiveButton("Yes, it's ON", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int w) { saveSwitch(c, true); }
-                })
-                .setNegativeButton("No, it's OFF", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int w) { saveSwitch(c, false); }
-                })
-                .show();
-    }
-
-    private void saveSwitch(ThorSetting.Change c, boolean switchIsOnNow) {
-        String screensOff = switchIsOnNow ? c.after : c.before;
-        String screensOn = switchIsOnNow ? c.before : c.after;
-        prefs.edit()
-                .putString(KEY_THOR_TABLE, c.table)
-                .putString(KEY_THOR_NAME, c.name)
-                .putString(KEY_THOR_VAL_SCREENS_OFF, enc(screensOff))
-                .putString(KEY_THOR_VAL_SCREENS_ON, enc(screensOn))
-                .putBoolean(KEY_THOR_ENABLED, true)
-                .putBoolean(KEY_THOR_OVERRIDING, false)
-                .apply();
-        refreshButtons();
-        testThorWrite();
-    }
-
-    /** Checks the app may flip the switch; if so, sets it back to "screens off" (your preference). */
-    private void testThorWrite() {
-        String table = prefs.getString(KEY_THOR_TABLE, "");
-        String name = prefs.getString(KEY_THOR_NAME, "");
-        String screensOff = dec(prefs.getString(KEY_THOR_VAL_SCREENS_OFF, NULL_VALUE));
-        ThorSetting.WriteResult r = ThorSetting.write(getContentResolver(), table, name, screensOff);
-        if (r == ThorSetting.WriteResult.OK) {
-            new AlertDialog.Builder(this)
-                    .setTitle("All set")
-                    .setMessage("\"Turn off handheld console's screen\" is ON again, the way you like it.\n\n"
-                            + "When you start a game from this app, it turns the switch off so the "
-                            + "Thor's screens stay on. Tapping 2D or unplugging the glasses turns it back on.")
-                    .setPositiveButton("OK", null)
-                    .show();
-            status("The Thor's screen switch is set up.", GOOD);
-        } else if (r == ThorSetting.WriteResult.NEEDS_PERMISSION) {
-            showPermissionHelp();
-        } else if (r == ThorSetting.WriteResult.NOT_ALLOWED) {
-            prefs.edit().putBoolean(KEY_THOR_ENABLED, false).apply();
-            new AlertDialog.Builder(this)
-                    .setTitle("The Thor won't let apps change this")
-                    .setMessage("The Thor keeps this switch (" + table + " / " + name + ") in a place "
-                            + "Android doesn't let regular apps change, even with permission. You'll "
-                            + "need to flip it in Thor Settings > Video Output yourself.")
-                    .setPositiveButton("OK", null)
-                    .show();
-        } else {
-            status("Couldn't change the switch. Try setting it up again.", BAD);
-        }
-        refreshButtons();
-    }
-
-    private void showPermissionHelp() {
-        new AlertDialog.Builder(this)
-                .setTitle("One-time permission")
-                .setMessage("Android only lets an app change this kind of setting after you allow it "
-                        + "once, using ADB:\n\n" + ThorSetting.PERMISSION_COMMAND + "\n\n"
-                        + "From a computer: turn on USB debugging (Developer options), plug the Thor "
-                        + "in and run that command.\n\n"
-                        + "No computer: the LADB app can run it on the Thor itself using Wireless "
-                        + "debugging (leave out the \"adb shell\" part there).\n\n"
-                        + "Then come back and choose Thor screens > Turn on.")
-                .setPositiveButton("Copy command", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int w) {
-                        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-                        cm.setPrimaryClip(ClipData.newPlainText("command", ThorSetting.PERMISSION_COMMAND));
-                        status("Command copied.", GOOD);
-                    }
-                })
-                .setNegativeButton("Close", null)
-                .show();
-    }
-
-    /** Before a glasses game: make sure the Thor keeps its screens on. Null if not set up. */
-    private ThorSetting.WriteResult thorKeepScreensOn() {
-        if (!thorLearned() || !prefs.getBoolean(KEY_THOR_ENABLED, false)) return null;
-        ContentResolver cr = getContentResolver();
-        String table = prefs.getString(KEY_THOR_TABLE, "");
-        String name = prefs.getString(KEY_THOR_NAME, "");
-        String keepOn = dec(prefs.getString(KEY_THOR_VAL_SCREENS_ON, NULL_VALUE));
-        String current = ThorSetting.read(cr, table, name);
-        if (!prefs.getBoolean(KEY_THOR_OVERRIDING, false)) {
-            prefs.edit().putString(KEY_THOR_RESTORE, enc(current)).apply();
-        }
-        ThorSetting.WriteResult r = same(current, keepOn)
-                ? ThorSetting.WriteResult.OK
-                : ThorSetting.write(cr, table, name, keepOn);
-        if (r == ThorSetting.WriteResult.OK) {
-            prefs.edit().putBoolean(KEY_THOR_OVERRIDING, true)
-                    .putLong(KEY_THOR_OVERRIDE_AT, System.currentTimeMillis()).apply();
-        }
-        return r;
-    }
-
-    /** Puts the Thor's switch back to how it was before the app changed it. */
-    private void thorRestore() {
-        if (!prefs.getBoolean(KEY_THOR_OVERRIDING, false)) return;
-        String table = prefs.getString(KEY_THOR_TABLE, "");
-        String name = prefs.getString(KEY_THOR_NAME, "");
-        String restore = dec(prefs.getString(KEY_THOR_RESTORE,
-                prefs.getString(KEY_THOR_VAL_SCREENS_OFF, NULL_VALUE)));
-        ThorSetting.write(getContentResolver(), table, name, restore);
-        prefs.edit().putBoolean(KEY_THOR_OVERRIDING, false).apply();
-    }
-
-    /** When the glasses are unplugged (and stay unplugged), the Thor's switch goes back. */
-    private void watchForGlassesUnplug() {
-        final DisplayManager dm = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
-        final Runnable check = new Runnable() {
-            @Override public void run() {
-                if (!prefs.getBoolean(KEY_THOR_OVERRIDING, false)) return;
-                long since = System.currentTimeMillis() - prefs.getLong(KEY_THOR_OVERRIDE_AT, 0);
-                if (since < 20000) return;
-                if (screenState().glasses != null) return;
-                thorRestore();
-                status("Glasses unplugged: the Thor's screen switch is back to how you had it.", SUBTEXT);
-            }
-        };
-        unplugListener = new DisplayManager.DisplayListener() {
-            @Override public void onDisplayAdded(int id) {}
-            @Override public void onDisplayChanged(int id) {}
-            @Override public void onDisplayRemoved(int id) {
-                // The glasses can disappear for a moment when switching between 2D and 3D.
-                ui.removeCallbacks(check);
-                ui.postDelayed(check, 5000);
-            }
-        };
-        dm.registerDisplayListener(unplugListener, ui);
     }
 
     // ---- glasses choices --------------------------------------------------------------------
