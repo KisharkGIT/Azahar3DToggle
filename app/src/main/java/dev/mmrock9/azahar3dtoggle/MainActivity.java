@@ -67,6 +67,11 @@ public class MainActivity extends Activity {
     private static final String KEY_LOWER_W = "lower_screen_w";
     private static final String KEY_LOWER_H = "lower_screen_h";
     private static final String KEY_SWAP_HINT = "swap_hint_shown";
+    private static final String KEY_RES_3D = "resolution_3d";
+    private static final String KEY_RES_2D = "resolution_2d";
+    private static final int DEFAULT_RES_3D = 3;
+    private static final int DEFAULT_RES_2D = 4;
+    private static final int MAX_RES_CHOICE = 6;
     private static final int DEFAULT_DEPTH = 100;
     private static final long UPDATE_CHECK_INTERVAL_MS = 30 * 60 * 1000L;
 
@@ -87,6 +92,7 @@ public class MainActivity extends Activity {
     private static long lastUpdateCheck;
     private static Updater.Release availableUpdate;
     private static String updateCheckNote = "";
+    private static int overrideCount;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private SharedPreferences prefs;
@@ -107,6 +113,9 @@ public class MainActivity extends Activity {
     private TextView folderButton;
     private TextView lowerButton;
     private TextView updateBar;
+    private TextView res3dButton;
+    private TextView res2dButton;
+    private TextView fixGamesButton;
     private TextView statusLine;
     private CharSequence lastStatus;
     private int lastStatusColor = SUBTEXT;
@@ -206,8 +215,8 @@ public class MainActivity extends Activity {
             @Override public void onClick(View v) { chooseMode(false); }
         });
         LinearLayout.LayoutParams cp = wide
-                ? new LinearLayout.LayoutParams(0, dp(132), 1f)
-                : new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(120));
+                ? new LinearLayout.LayoutParams(0, dp(118), 1f)
+                : new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(112));
         cp.setMargins(gap, gap, gap, gap);
         cards.addView(card3d, cp);
         cards.addView(card2d, new LinearLayout.LayoutParams(cp));
@@ -263,6 +272,31 @@ public class MainActivity extends Activity {
         dpParams.setMargins(gap, gap / 2, gap, gap);
         root.addView(depthRow, dpParams);
 
+        // Resolution row
+        LinearLayout resRow = new LinearLayout(this);
+        resRow.setOrientation(LinearLayout.HORIZONTAL);
+        resRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView resLabel = text("Resolution", 15, TEXT, true);
+        resLabel.setPadding(dp(14), 0, dp(4), 0);
+        resRow.addView(resLabel, wrap());
+        res3dButton = smallButton("");
+        res3dButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { chooseResolution(true); }
+        });
+        res2dButton = smallButton("");
+        res2dButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { chooseResolution(false); }
+        });
+        for (TextView b : new TextView[] {res3dButton, res2dButton}) {
+            LinearLayout.LayoutParams rp =
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            rp.setMargins(gap, 0, gap, 0);
+            resRow.addView(b, rp);
+        }
+        LinearLayout.LayoutParams resParams = matchWrap();
+        resParams.setMargins(0, 0, 0, gap / 2);
+        root.addView(resRow, resParams);
+
         // Small buttons
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
@@ -296,6 +330,19 @@ public class MainActivity extends Activity {
             row.addView(b, bp);
         }
         root.addView(row, matchWrap());
+
+        // Shown when some games have their own screen settings
+        fixGamesButton = smallButton("");
+        fixGamesButton.setTextColor(BG);
+        fixGamesButton.setTypeface(Typeface.DEFAULT_BOLD);
+        fixGamesButton.setBackground(cardBackgroundFilled(WARN));
+        fixGamesButton.setVisibility(View.GONE);
+        fixGamesButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { confirmFixGames(); }
+        });
+        LinearLayout.LayoutParams fp = matchWrap();
+        fp.setMargins(gap, gap, gap, 0);
+        root.addView(fixGamesButton, fp);
 
         // Update bar (hidden unless there's an update)
         updateBar = smallButton("");
@@ -344,7 +391,7 @@ public class MainActivity extends Activity {
         badge.setVisibility(View.INVISIBLE);
         card.addView(badge, wrap());
 
-        card.addView(text(glyph, 32, accent, true), wrap());
+        card.addView(text(glyph, 27, accent, true), wrap());
         card.addView(text(titleText, 17, TEXT, true), wrap());
         TextView d = text(desc, 12, SUBTEXT, false);
         d.setGravity(Gravity.CENTER);
@@ -482,6 +529,15 @@ public class MainActivity extends Activity {
         folderButton.setText("Folder: " + (tree == null ? "Not set" : prettyFolder(tree)));
         String lower = prefs.getString(KEY_LOWER_NAME, null);
         lowerButton.setText("Lower screen: " + (lower == null ? "Auto" : lower));
+        res3dButton.setText("3D: " + Screens.resolutionLabel(prefs.getInt(KEY_RES_3D, DEFAULT_RES_3D)));
+        res2dButton.setText("2D: " + Screens.resolutionLabel(prefs.getInt(KEY_RES_2D, DEFAULT_RES_2D)));
+        if (overrideCount > 0) {
+            fixGamesButton.setText("Make " + overrideCount + (overrideCount == 1 ? " game" : " games")
+                    + " follow 3D/2D (they have their own screen settings)");
+            fixGamesButton.setVisibility(View.VISIBLE);
+        } else {
+            fixGamesButton.setVisibility(View.GONE);
+        }
     }
 
     private AzaharConfig readConfig() {
@@ -600,12 +656,16 @@ public class MainActivity extends Activity {
 
             int depth = depthBar.getProgress();
             AzaharConfig cfg = new AzaharConfig(before);
+            int resolution = want3d
+                    ? prefs.getInt(KEY_RES_3D, DEFAULT_RES_3D)
+                    : prefs.getInt(KEY_RES_2D, DEFAULT_RES_2D);
             if (want3d) {
                 int[] size = lowerScreenSize();
                 cfg.apply3D(depth, size[0], size[1]);
             } else {
                 cfg.apply2D();
             }
+            cfg.setResolution(resolution);
             String after = cfg.toText();
             if (!after.equals(before)) SafFiles.write(cr, ini, after);
             prefs.edit().putInt(KEY_DEPTH, depth).apply();
@@ -619,9 +679,11 @@ public class MainActivity extends Activity {
             }
 
             int overridden = countPerGameOverrides(cr, tree);
+            overrideCount = overridden;
+            String res = Screens.resolutionLabel(resolution);
             String msg = want3d
-                    ? "Azahar 3D is on at " + depth + "% depth. Put the glasses in 3D (double-press R1) before you start a game."
-                    : "Azahar 2D is on. Normal Thor play.";
+                    ? "Azahar 3D is on (" + depth + "% depth, " + res + " resolution). Put the glasses in 3D (double-press R1) before you start a game."
+                    : "Azahar 2D is on (" + res + " resolution). Normal Thor play.";
             if (!prefs.getBoolean(KEY_SWAP_HINT, false)) {
                 prefs.edit().putBoolean(KEY_SWAP_HINT, true).apply();
                 msg += "\nIf the screens start backwards, press Swap Screens once in Azahar. "
@@ -629,7 +691,7 @@ public class MainActivity extends Activity {
             }
             if (overridden > 0) {
                 msg += "\nHeads up: " + overridden + (overridden == 1 ? " game has" : " games have")
-                        + " its own screen settings (Application Settings) and won't follow this switch.";
+                        + " its own screen settings and won't follow this switch. Use the yellow button to fix that.";
                 status(msg, WARN);
             } else {
                 status(msg, GOOD);
@@ -640,6 +702,105 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             status("Couldn't change Azahar's settings: " + e.getMessage(), BAD);
         }
+    }
+
+    // ---- resolution -------------------------------------------------------------------------
+
+    private void chooseResolution(final boolean for3d) {
+        final String[] labels = new String[MAX_RES_CHOICE + 1];
+        labels[0] = "Auto (matches the screen)";
+        labels[1] = "1x (400 x 240, blurry, fastest)";
+        for (int i = 2; i <= MAX_RES_CHOICE; i++) {
+            labels[i] = i + "x (" + (400 * i) + " x " + (240 * i) + ")"
+                    + (i == 3 ? "  recommended for 3D" : i == 4 ? "  recommended for 2D" : "");
+        }
+        int current = prefs.getInt(for3d ? KEY_RES_3D : KEY_RES_2D, for3d ? DEFAULT_RES_3D : DEFAULT_RES_2D);
+        new AlertDialog.Builder(this)
+                .setTitle(for3d ? "Resolution in 3D mode" : "Resolution in 2D mode")
+                .setSingleChoiceItems(labels, Math.min(current, MAX_RES_CHOICE),
+                        new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface d, int which) {
+                                d.dismiss();
+                                setModeResolution(for3d, which);
+                            }
+                        })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    /** Saves the choice; if that mode is active right now, writes it to Azahar too. */
+    private void setModeResolution(boolean for3d, int factor) {
+        prefs.edit().putInt(for3d ? KEY_RES_3D : KEY_RES_2D, factor).apply();
+        refreshButtons();
+        String label = Screens.resolutionLabel(factor);
+        AzaharConfig.Mode mode = currentMode();
+        boolean active = mode == (for3d ? AzaharConfig.Mode.MODE_3D : AzaharConfig.Mode.MODE_2D);
+        if (!active || !hasFolderAccess()) {
+            status((for3d ? "3D" : "2D") + " resolution set to " + label
+                    + ". It's applied when you switch to " + (for3d ? "3D." : "2D."), GOOD);
+            return;
+        }
+        try {
+            ContentResolver cr = getContentResolver();
+            Uri ini = SafFiles.findConfigIni(cr, treeUri());
+            if (ini == null) return;
+            String before = SafFiles.read(cr, ini);
+            backup(before);
+            AzaharConfig cfg = new AzaharConfig(before);
+            cfg.setResolution(factor);
+            SafFiles.write(cr, ini, cfg.toText());
+            status((for3d ? "3D" : "2D") + " resolution set to " + label
+                    + ". Close and reopen Azahar to see it.", GOOD);
+        } catch (Exception e) {
+            status("Couldn't save the resolution: " + e.getMessage(), BAD);
+        }
+    }
+
+    // ---- games with their own screen settings --------------------------------------------
+
+    private void confirmFixGames() {
+        new AlertDialog.Builder(this)
+                .setTitle("Make games follow 3D/2D?")
+                .setMessage(overrideCount + (overrideCount == 1 ? " game has" : " games have")
+                        + " its own screen and 3D settings (Azahar > Application Settings), which "
+                        + "beat the 3D/2D switch.\n\nThis removes just those screen/3D settings from "
+                        + "the game files. Everything else in them (like resolution or cheats) stays. "
+                        + "A copy of each file is kept inside this app first.")
+                .setPositiveButton("Fix them", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) { fixGames(); }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void fixGames() {
+        if (!hasFolderAccess()) return;
+        ContentResolver cr = getContentResolver();
+        int fixed = 0;
+        File backupDir = new File(getFilesDir(), "per-game-backup");
+        backupDir.mkdirs();
+        for (Uri u : SafFiles.findPerGameInis(cr, treeUri())) {
+            try {
+                String text = SafFiles.read(cr, u);
+                if (!AzaharConfig.overridesModeKeys(text)) continue;
+                String id = DocumentsContract.getDocumentId(u);
+                String name = id.substring(id.lastIndexOf('/') + 1);
+                File copy = new File(backupDir, name);
+                if (!copy.exists()) writeFile(copy, text);
+                AzaharConfig cfg = new AzaharConfig(text);
+                if (cfg.removeModeOverrides() > 0) {
+                    SafFiles.write(cr, u, cfg.toText());
+                    fixed++;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        overrideCount = countPerGameOverrides(cr, treeUri());
+        refreshButtons();
+        status(fixed == 0 ? "Nothing needed fixing."
+                : "Done: " + fixed + (fixed == 1 ? " game now follows" : " games now follow")
+                + " the 3D/2D switch. Close and reopen Azahar to see it.",
+                overrideCount == 0 ? GOOD : WARN);
     }
 
     private int countPerGameOverrides(ContentResolver cr, Uri tree) {
@@ -723,7 +884,7 @@ public class MainActivity extends Activity {
      * automatically when there's only one other screen, otherwise asks once and remembers.
      */
     private void chooseLowerScreen(final DisplayCallback then, boolean forceAsk) {
-        final List<Display> candidates = otherScreens();
+        final List<Display> candidates = lowerScreenCandidates();
         String savedName = prefs.getString(KEY_LOWER_NAME, null);
         int savedId = prefs.getInt(KEY_LOWER_ID, -1);
 
@@ -803,6 +964,20 @@ public class MainActivity extends Activity {
         }
         // AYN Thor lower screen: 3.92" 1240 x 1080
         return new int[] {prefs.getInt(KEY_LOWER_W, 1240), prefs.getInt(KEY_LOWER_H, 1080)};
+    }
+
+    /**
+     * Screens that could be the Thor's lower screen: every other screen that isn't glasses- or
+     * TV-sized. Falls back to all other screens if that would leave nothing to choose from.
+     */
+    private List<Display> lowerScreenCandidates() {
+        List<Display> all = otherScreens();
+        List<Display> handheld = new ArrayList<>();
+        for (Display d : all) {
+            Display.Mode m = d.getMode();
+            if (Screens.isHandheldSize(m.getPhysicalWidth(), m.getPhysicalHeight())) handheld.add(d);
+        }
+        return handheld.isEmpty() ? all : handheld;
     }
 
     /** Every usable screen except the main one (the Thor's top screen). */

@@ -47,10 +47,23 @@ public final class AzaharConfig {
     /** Opacity of whichever screen is drawn second in a custom layout (100 = solid). */
     static final String SECOND_LAYER_OPACITY = "custom_second_layer_opacity";
 
-    /** Keys that, if set in a game's own settings file, stop the switch from applying to it. */
+    /** Internal Resolution: 0 = Auto (screen size), 1 = 1x (native 400x240), 2 = 2x ... */
+    static final String RESOLUTION = "resolution_factor";
+    public static final int RESOLUTION_AUTO = 0;
+
+    /**
+     * Keys that, if set in a game's own settings file (config/custom/*.ini), stop the switch from
+     * applying to that game. Resolution is deliberately not here: a per-game resolution is often
+     * a deliberate performance choice.
+     */
     static final String[] MODE_KEYS = {
-            WHICH_DISPLAY, STEREO_MODE, DISABLE_RIGHT_EYE, SWAP, SECONDARY_LAYOUT, LAYOUT_OPTION,
-            PORTRAIT_LAYOUT_OPTION
+            WHICH_DISPLAY, STEREO_MODE, DISABLE_RIGHT_EYE, DEPTH, SWAP, SECONDARY_LAYOUT,
+            ENABLE_SECONDARY, LAYOUT_OPTION, PORTRAIT_LAYOUT_OPTION, SECOND_LAYER_OPACITY,
+            "custom_top_x", "custom_top_y", "custom_top_width", "custom_top_height",
+            "custom_bottom_x", "custom_bottom_y", "custom_bottom_width", "custom_bottom_height",
+            "custom_portrait_top_x", "custom_portrait_top_y", "custom_portrait_top_width",
+            "custom_portrait_top_height", "custom_portrait_bottom_x", "custom_portrait_bottom_y",
+            "custom_portrait_bottom_width", "custom_portrait_bottom_height"
     };
 
     private final List<String> lines;
@@ -159,6 +172,38 @@ public final class AzaharConfig {
         set(LAYOUT, prefix + "y", String.valueOf(r[1]));
         set(LAYOUT, prefix + "width", String.valueOf(r[2]));
         set(LAYOUT, prefix + "height", String.valueOf(r[3]));
+    }
+
+    public void setResolution(int factor) {
+        set(RENDERER, RESOLUTION, String.valueOf(Math.max(0, factor)));
+    }
+
+    /** Current Internal Resolution factor; 1 (Azahar's Android default) when unset. */
+    public int resolution() {
+        return parseIntOr(get(RENDERER, RESOLUTION), 1);
+    }
+
+    /**
+     * Removes every line that sets one of [keys] (in any section). Comments and other lines are
+     * kept. Returns how many lines were removed.
+     */
+    public int removeKeys(String[] keys) {
+        int removed = 0;
+        for (int i = lines.size() - 1; i >= 0; i--) {
+            for (String key : keys) {
+                if (valueIfKey(lines.get(i), key) != null) {
+                    lines.remove(i);
+                    removed++;
+                    break;
+                }
+            }
+        }
+        return removed;
+    }
+
+    /** Removes the per-game overrides that would stop the 3D/2D switch from applying. */
+    public int removeModeOverrides() {
+        return removeKeys(MODE_KEYS);
     }
 
     /** True if a per-game settings file overrides any key the switch relies on. */

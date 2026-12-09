@@ -11,6 +11,7 @@ A tiny Android app for the AYN Thor that flips Azahar between two setups with on
 | Swap Screens (`swap_screen`) | `false` | `false` |
 | Second display (`secondary_display_layout`) | Top Screen (`1`), the glasses | Bottom Screen (`2`), the Thor's lower screen |
 | Main screen layout (`layout_option`) | Custom (`5`): touch screen filling the Thor's lower screen | Single Screen (`1`) |
+| Internal Resolution (`resolution_factor`) | the app's 3D resolution (default 3x) | the app's 2D resolution (default 4x) |
 
 **Why Swap Screens stays off in both modes:** Azahar starts every game with its own saved copy of
 Swap Screens and ignores `config.ini`, so the app can't change it. Both layouts are built to work
@@ -85,6 +86,16 @@ If [Azahar 3D+](https://github.com/KisharkGIT/azahar/tree/3d-plus) (Azahar with 
 user folder, so settings and saves are the same.
 
 ## Notes
+
+- **Controls not responding?** The Thor sends buttons to the screen that has focus (grey AYN
+  button > Focus Mode). In 2D, Azahar runs on the top screen: lock focus to **Top** so tapping the
+  touch screen doesn't move the controls. In 3D, Azahar runs on the lower screen: use **Bottom** or
+  **Auto**.
+- **Games with their own screen settings** (Azahar > Application Settings) ignore the switch. After
+  a switch the app shows a yellow button that removes just those screen/3D settings from the game
+  files (a copy is kept inside the app first).
+- **Lower screen:** screens with a side longer than 2000 pixels (the glasses) are never treated as
+  the Thor's lower screen.
 
 - Games with their own **Application Settings** for these options won't follow the switch;
   the app warns you how many there are.
