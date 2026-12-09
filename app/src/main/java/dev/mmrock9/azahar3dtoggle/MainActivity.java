@@ -158,7 +158,7 @@ public class MainActivity extends Activity {
     private int selectedPos = -1;
     private View modeToggle;
     private TextView seg2d;
-    private TextView seg3d;
+    private GlassesIcon seg3d;
     private TextView selName;
     private TextView selPublisher;
     private TextView startButton;
@@ -324,13 +324,15 @@ public class MainActivity extends Activity {
         toggle.setPadding(dp(4), dp(4), dp(4), dp(4));
         toggle.setBackground(cardBackground(BORDER, 2));
         seg2d = text("2D", 17, SUBTEXT, true);
-        seg3d = text("3D", 17, SUBTEXT, true);
-        for (TextView seg : new TextView[] {seg2d, seg3d}) {
-            seg.setGravity(Gravity.CENTER);
-            seg.setMinWidth(dp(46));
-            seg.setPadding(dp(12), dp(6), dp(12), dp(6));
-            toggle.addView(seg, wrap());
-        }
+        seg2d.setGravity(Gravity.CENTER);
+        seg2d.setMinWidth(dp(46));
+        seg2d.setPadding(dp(12), dp(6), dp(12), dp(6));
+        seg2d.setContentDescription("2D: normal Thor play");
+        toggle.addView(seg2d, wrap());
+        // The glasses side: lit when Azahar is set up for the glasses (3D).
+        seg3d = new GlassesIcon(this);
+        seg3d.setContentDescription("Glasses: play in your XR glasses");
+        toggle.addView(seg3d, new LinearLayout.LayoutParams(dp(62), ViewGroup.LayoutParams.MATCH_PARENT));
         toggle.setFocusedByDefault(false);
         modeToggle = toggle;
         toggle.setOnClickListener(new View.OnClickListener() {
@@ -1603,16 +1605,88 @@ public class MainActivity extends Activity {
         styleSegment(seg3d, is3d, ACCENT_3D);
     }
 
-    private void styleSegment(TextView seg, boolean active, int accent) {
+    private void styleSegment(View seg, boolean active, int accent) {
+        int color = active ? BG : SUBTEXT;
         if (active) {
             GradientDrawable pill = new GradientDrawable();
             pill.setColor(accent);
             pill.setCornerRadius(dp(10));
             seg.setBackground(pill);
-            seg.setTextColor(BG);
         } else {
             seg.setBackground(null);
-            seg.setTextColor(SUBTEXT);
+        }
+        if (seg instanceof TextView) ((TextView) seg).setTextColor(color);
+        if (seg instanceof GlassesIcon) ((GlassesIcon) seg).setColor(color);
+    }
+
+    /**
+     * A sleek pair of XR glasses: one brow bar across the top, two wide lenses with swept
+     * outer corners, a soft tint and a little shine on each lens.
+     */
+    static final class GlassesIcon extends View {
+        private int color = SUBTEXT;
+        private final Paint frame = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint tint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint shine = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path lens = new Path();
+        private final RectF box = new RectF();
+
+        GlassesIcon(Context c) {
+            super(c);
+            frame.setStyle(Paint.Style.STROKE);
+            frame.setStrokeJoin(Paint.Join.ROUND);
+            frame.setStrokeCap(Paint.Cap.ROUND);
+            tint.setStyle(Paint.Style.FILL);
+            shine.setStyle(Paint.Style.STROKE);
+            shine.setStrokeCap(Paint.Cap.ROUND);
+            shine.setColor(0x88FFFFFF);
+        }
+
+        void setColor(int c) {
+            color = c;
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            // Fit a 40 x 22 drawing in the middle of the view.
+            float scale = Math.min(getWidth() * 0.72f / 40f, getHeight() * 0.62f / 22f);
+            float w = 40 * scale;
+            float h = 22 * scale;
+            float ox = (getWidth() - w) / 2f;
+            float oy = (getHeight() - h) / 2f;
+            float stroke = h * 0.10f;
+            float brow = oy + h * 0.26f;
+            float bottom = oy + h * 0.80f;
+            float lh = bottom - brow;
+
+            frame.setColor(color);
+            frame.setStrokeWidth(stroke);
+            tint.setColor((color & 0x00FFFFFF) | 0x48000000);
+            shine.setStrokeWidth(stroke * 0.7f);
+
+            float top = lh * 0.18f;
+            float outer = lh * 0.55f;
+            float inner = lh * 0.35f;
+            float[][] lenses = {
+                    {ox + w * 0.06f, ox + w * 0.46f, 1},
+                    {ox + w * 0.54f, ox + w * 0.94f, 0}
+            };
+            for (float[] l : lenses) {
+                boolean left = l[2] == 1;
+                box.set(l[0], brow, l[1], bottom);
+                float bl = left ? outer : inner;
+                float br = left ? inner : outer;
+                lens.reset();
+                lens.addRoundRect(box, new float[] {top, top, top, top, br, br, bl, bl}, Path.Direction.CW);
+                canvas.drawPath(lens, tint);
+                canvas.drawPath(lens, frame);
+                float lw = l[1] - l[0];
+                canvas.drawLine(l[0] + lw * 0.22f, brow + lh * 0.68f,
+                        l[0] + lw * 0.44f, brow + lh * 0.28f, shine);
+            }
+            frame.setStrokeWidth(stroke * 1.15f);
+            canvas.drawLine(ox + w * 0.02f, brow, ox + w * 0.98f, brow, frame);
         }
     }
 
@@ -1622,13 +1696,13 @@ public class MainActivity extends Activity {
 
     private void confirmSwitch(final boolean to3d) {
         AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle(to3d ? "Switch to 3D?" : "Switch to 2D?")
+                .setTitle(to3d ? "Switch to the glasses?" : "Switch to 2D?")
                 .setMessage((to3d
                         ? "Games you start here open in 3D: top screen in the glasses, touch "
                           + "screen on the Thor's lower screen."
                         : "Games you start here (or from iiSU) open in normal Thor 2D.")
                         + "\n\nThis closes Azahar if it's open, so save your game first.")
-                .setPositiveButton(to3d ? "Switch to 3D" : "Switch to 2D",
+                .setPositiveButton(to3d ? "Use the glasses" : "Switch to 2D",
                         new DialogInterface.OnClickListener() {
                             @Override public void onClick(DialogInterface d, int w) {
                                 if (to3d) {
@@ -1665,7 +1739,7 @@ public class MainActivity extends Activity {
             return;
         }
         closeAzahar();
-        status("3D is on. Pick a game here and it opens on the Thor's lower screen, with the top "
+        status("Glasses mode is on. Pick a game here and it opens on the Thor's lower screen, with the top "
                 + "screen in your glasses.", GOOD);
         refresh();
     }
