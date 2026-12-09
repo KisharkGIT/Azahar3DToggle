@@ -37,6 +37,12 @@ public final class AzaharConfig {
     static final String SECONDARY_LAYOUT = "secondary_display_layout";
     static final String SECONDARY_TOP = "1";
     static final String SECONDARY_BOTTOM = "2";
+    /** Azahar's "Large Screen" second-display layout: big top screen, small bottom screen. */
+    static final String SECONDARY_LARGE = "7";
+
+    /** What the glasses show. */
+    public static final int GLASSES_FULL = 0; // the top screen, filling the view
+    public static final int GLASSES_BOTH = 1; // big top screen with a small bottom screen
     /** Landscape Screen Layout: 1 = Single Screen, 5 = Custom Layout (Android numbering). */
     static final String LAYOUT_OPTION = "layout_option";
     static final String LAYOUT_SINGLE = "1";
@@ -49,6 +55,11 @@ public final class AzaharConfig {
 
     /** Internal Resolution: 0 = Auto (screen size), 1 = 1x (native 400x240), 2 = 2x ... */
     static final String RESOLUTION = "resolution_factor";
+    /**
+     * Layouts the Cycle Layouts hotkey steps through. Set to just the current layout, the hotkey
+     * keeps the layout but still makes Azahar re-read this file: a "refresh settings" button.
+     */
+    static final String LAYOUTS_TO_CYCLE = "layouts_to_cycle";
     public static final int RESOLUTION_AUTO = 0;
 
     /**
@@ -58,7 +69,7 @@ public final class AzaharConfig {
      */
     static final String[] MODE_KEYS = {
             WHICH_DISPLAY, STEREO_MODE, DISABLE_RIGHT_EYE, DEPTH, SWAP, SECONDARY_LAYOUT,
-            ENABLE_SECONDARY, LAYOUT_OPTION, PORTRAIT_LAYOUT_OPTION, SECOND_LAYER_OPACITY,
+            ENABLE_SECONDARY, LAYOUT_OPTION, PORTRAIT_LAYOUT_OPTION, SECOND_LAYER_OPACITY, LAYOUTS_TO_CYCLE,
             "custom_top_x", "custom_top_y", "custom_top_width", "custom_top_height",
             "custom_bottom_x", "custom_bottom_y", "custom_bottom_width", "custom_bottom_height",
             "custom_portrait_top_x", "custom_portrait_top_y", "custom_portrait_top_width",
@@ -127,15 +138,24 @@ public final class AzaharConfig {
      * @param screenW,screenH size of the Thor's lower screen in pixels (either orientation)
      */
     public void apply3D(int depth, int screenW, int screenH) {
+        apply3D(depth, screenW, screenH, true, GLASSES_FULL);
+    }
+
+    /**
+     * Glasses mode: the glasses show the top screen (or both screens), the Thor's lower screen
+     * shows the touch screen. With stereo off the glasses get a normal flat picture, for when
+     * they're in their regular 2D mode.
+     */
+    public void apply3D(int depth, int screenW, int screenH, boolean stereo, int glassesLayout) {
         set(RENDERER, WHICH_DISPLAY, "3");
-        set(RENDERER, STEREO_MODE, "2");
+        set(RENDERER, STEREO_MODE, stereo ? "2" : "0");
         set(RENDERER, DISABLE_RIGHT_EYE, "false");
         set(RENDERER, SECOND_LAYER_OPACITY, "100");
         setDepth(depth);
 
         set(LAYOUT, SWAP, "false");
         set(LAYOUT, ENABLE_SECONDARY, "true");
-        set(LAYOUT, SECONDARY_LAYOUT, SECONDARY_TOP);
+        set(LAYOUT, SECONDARY_LAYOUT, glassesLayout == GLASSES_BOTH ? SECONDARY_LARGE : SECONDARY_TOP);
         set(LAYOUT, LAYOUT_OPTION, LAYOUT_CUSTOM);
         set(LAYOUT, PORTRAIT_LAYOUT_OPTION, "1");
 
@@ -157,6 +177,28 @@ public final class AzaharConfig {
         set(LAYOUT, SECONDARY_LAYOUT, SECONDARY_BOTTOM);
         set(LAYOUT, LAYOUT_OPTION, LAYOUT_SINGLE);
         set(LAYOUT, PORTRAIT_LAYOUT_OPTION, "0");
+    }
+
+    /** The Cycle Layouts list as written in the file ("" when unset). */
+    public String layoutsToCycle() {
+        String v = get(LAYOUT, LAYOUTS_TO_CYCLE);
+        return v == null ? "" : v.trim();
+    }
+
+    public void setLayoutsToCycle(String value) {
+        set(LAYOUT, LAYOUTS_TO_CYCLE, value == null ? "" : value.trim());
+    }
+
+    /** True when the glasses picture is side-by-side 3D (not flat). */
+    public boolean stereoOn() {
+        String v = get(RENDERER, STEREO_MODE);
+        return v != null && !v.trim().isEmpty() && !"0".equals(v.trim());
+    }
+
+    /** GLASSES_BOTH when the glasses show both screens, otherwise GLASSES_FULL. */
+    public int glassesLayout() {
+        String v = get(LAYOUT, SECONDARY_LAYOUT);
+        return v != null && SECONDARY_LARGE.equals(v.trim()) ? GLASSES_BOTH : GLASSES_FULL;
     }
 
     /** Largest 4:3 rectangle (the 3DS bottom screen is 320x240) centred in w x h: {x, y, w, h}. */
