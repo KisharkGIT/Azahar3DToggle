@@ -61,6 +61,10 @@ public final class AzaharConfig {
      * keeps the layout but still makes Azahar re-read this file: a "refresh settings" button.
      */
     static final String LAYOUTS_TO_CYCLE = "layouts_to_cycle";
+
+    static final String CONTROLS = "Controls";
+    /** Azahar's Cycle Layouts hotkey binding, e.g. "engine:gamepad,code:107". */
+    static final String HOTKEY_CYCLE_LAYOUT = "hotkey_cycle_layout";
     public static final int RESOLUTION_AUTO = 0;
 
     /**
@@ -207,6 +211,43 @@ public final class AzaharConfig {
 
     public void setLayoutsToCycle(String value) {
         set(LAYOUT, LAYOUTS_TO_CYCLE, value == null ? "" : value.trim());
+    }
+
+    /** Azahar's way of writing a controller button binding. */
+    static String buttonBinding(int keyCode) {
+        return "engine:gamepad,code:" + keyCode;
+    }
+
+    public String cycleLayoutHotkey() {
+        String v = get(CONTROLS, HOTKEY_CYCLE_LAYOUT);
+        return v == null ? "" : v.trim();
+    }
+
+    public void setCycleLayoutHotkey(String binding) {
+        set(CONTROLS, HOTKEY_CYCLE_LAYOUT, binding == null ? "" : binding.trim());
+    }
+
+    /** Names of [Controls] settings already bound to this button (other than Cycle Layouts). */
+    public List<String> controlsUsingButton(int keyCode) {
+        List<String> out = new ArrayList<>();
+        int[] range = sectionRange(CONTROLS);
+        if (range == null) return out;
+        for (int i = range[0] + 1; i < range[1]; i++) {
+            String t = lines.get(i).trim();
+            if (t.isEmpty() || t.startsWith("#") || t.startsWith(";")) continue;
+            int eq = t.indexOf('=');
+            if (eq < 0) continue;
+            String key = t.substring(0, eq).trim();
+            String value = t.substring(eq + 1).trim();
+            if (key.equals(HOTKEY_CYCLE_LAYOUT) || !value.startsWith("engine:gamepad")) continue;
+            for (String part : value.split(",")) {
+                if (part.trim().equals("code:" + keyCode)) {
+                    out.add(key);
+                    break;
+                }
+            }
+        }
+        return out;
     }
 
     /** True when the glasses picture is side-by-side 3D (not flat). */

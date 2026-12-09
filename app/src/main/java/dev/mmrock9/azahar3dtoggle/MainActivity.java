@@ -103,6 +103,9 @@ public class MainActivity extends Activity {
     private static final String KEY_FIX_AT_LAUNCH = "fix_games_at_launch";
     private static final String KEY_ORIG_CYCLE = "original_layouts_to_cycle";
     private static final String KEY_REFRESH_HINT = "refresh_hint_shown";
+    /** Button that applies the depth slider mid-game (Azahar's Cycle Layouts hotkey, 3D only). */
+    private static final String KEY_REFRESH_KEY = "refresh_hotkey";
+    private static final String KEY_ORIG_HOTKEY = "original_cycle_hotkey";
     private static final int DEFAULT_RES_3D = 3;
     private static final int DEFAULT_RES_2D = 4;
     private static final int MAX_RES_CHOICE = 6;
@@ -162,6 +165,7 @@ public class MainActivity extends Activity {
     private ValueAnimator pulse;
     private MediaPlayer player;
     private TextView soundsButton;
+    private TextView refreshKeyButton;
     private TextView soundsFolderButton;
     private float pulseValue;
     /** Presses this soon after the screen comes up are leftovers (e.g. the A that opened the app). */
@@ -559,6 +563,13 @@ public class MainActivity extends Activity {
         // Depth and resolution
         root.addView(section("3D depth"), matchWrap());
         root.addView(depthRow(), matchWrap());
+        refreshKeyButton = smallButton("");
+        refreshKeyButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { refreshKeyMenu(); }
+        });
+        LinearLayout.LayoutParams rk = matchWrap();
+        rk.setMargins(gap, gap, gap, 0);
+        root.addView(refreshKeyButton, rk);
 
         root.addView(section("Resolution"), matchWrap());
         LinearLayout resRow = new LinearLayout(this);
@@ -891,6 +902,11 @@ public class MainActivity extends Activity {
         lowerButton.setText("Lower screen: " + (lower == null ? "Auto" : lower));
         res3dButton.setText("Glasses: " + Screens.resolutionLabel(prefs.getInt(KEY_RES_3D, DEFAULT_RES_3D)));
         res2dButton.setText("Thor 2D: " + Screens.resolutionLabel(prefs.getInt(KEY_RES_2D, DEFAULT_RES_2D)));
+        int refreshKey = prefs.getInt(KEY_REFRESH_KEY, -1);
+        refreshKeyButton.setText(refreshKey > 0
+                ? "Refresh button (3D only): " + keyName(refreshKey)
+                  + "\nMove the depth slider, then press " + keyName(refreshKey) + " in the game to apply it"
+                : "Refresh button (3D only): not set\nPick a button that applies the depth slider mid-game");
         int total = games == null ? 0 : games.size();
         int jingles = 0;
         int named = 0;
@@ -1531,6 +1547,7 @@ public class MainActivity extends Activity {
         cfg.apply3D(depth, w, h, stereo, prefs.getInt(KEY_GLASSES_LAYOUT, AzaharConfig.GLASSES_FULL));
         cfg.setResolution(prefs.getInt(KEY_RES_3D, DEFAULT_RES_3D));
         cfg.setLayoutsToCycle(AzaharConfig.LAYOUT_CUSTOM);
+        applyRefreshKey(cfg);
         String after = cfg.toText();
         if (!after.equals(before)) SafFiles.write(cr, ini, after);
         if (new AzaharConfig(SafFiles.read(cr, ini)).mode() != AzaharConfig.Mode.MODE_3D) {
@@ -1692,6 +1709,7 @@ public class MainActivity extends Activity {
         } else if (AzaharConfig.LAYOUT_CUSTOM.equals(cfg.layoutsToCycle())) {
             cfg.setLayoutsToCycle("");
         }
+        restoreCycleHotkey(cfg);
         String after = cfg.toText();
         if (!after.equals(before)) SafFiles.write(cr, ini, after);
         if (new AzaharConfig(SafFiles.read(cr, ini)).mode() != AzaharConfig.Mode.MODE_2D) {
@@ -1721,6 +1739,160 @@ public class MainActivity extends Activity {
             } catch (Exception ignored) {
             }
         }
+    }
+
+    // ---- the refresh button (Azahar's Cycle Layouts hotkey, only while in 3D) ---------------
+
+    /** In 3D: bind Cycle Layouts to the chosen button, remembering what it was. */
+    private void applyRefreshKey(AzaharConfig cfg) {
+        int key = prefs.getInt(KEY_REFRESH_KEY, -1);
+        if (key <= 0) return;
+        if (!prefs.contains(KEY_ORIG_HOTKEY)) {
+            prefs.edit().putString(KEY_ORIG_HOTKEY, cfg.cycleLayoutHotkey()).apply();
+        }
+        cfg.setCycleLayoutHotkey(AzaharConfig.buttonBinding(key));
+    }
+
+    /** In 2D: put Cycle Layouts back to what it was before 3D. */
+    private void restoreCycleHotkey(AzaharConfig cfg) {
+        if (!prefs.contains(KEY_ORIG_HOTKEY)) return;
+        cfg.setCycleLayoutHotkey(prefs.getString(KEY_ORIG_HOTKEY, ""));
+        prefs.edit().remove(KEY_ORIG_HOTKEY).apply();
+    }
+
+    private static String keyName(int keyCode) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_BUTTON_THUMBL: return "L3 (left stick click)";
+            case KeyEvent.KEYCODE_BUTTON_THUMBR: return "R3 (right stick click)";
+            case KeyEvent.KEYCODE_BUTTON_SELECT: return "Select";
+            case KeyEvent.KEYCODE_BUTTON_START: return "Start";
+            case KeyEvent.KEYCODE_BUTTON_MODE: return "Mode";
+            case KeyEvent.KEYCODE_BUTTON_L1: return "L1";
+            case KeyEvent.KEYCODE_BUTTON_R1: return "R1";
+            case KeyEvent.KEYCODE_BUTTON_L2: return "L2";
+            case KeyEvent.KEYCODE_BUTTON_R2: return "R2";
+            default:
+                String n = KeyEvent.keyCodeToString(keyCode);
+                return n.replace("KEYCODE_", "").replace("BUTTON_", "").replace('_', ' ');
+        }
+    }
+
+    private void refreshKeyMenu() {
+        final int current = prefs.getInt(KEY_REFRESH_KEY, -1);
+        String[] items = current > 0
+                ? new String[] {"Choose a different button", "Don't use a refresh button"}
+                : new String[] {"Choose a button"};
+        new AlertDialog.Builder(this)
+                .setTitle("Refresh button (3D only)")
+                .setItems(items, new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int which) {
+                        if (which == 0) {
+                            captureRefreshKey();
+                        } else {
+                            setRefreshKey(-1);
+                        }
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    /** Waits for a button press on the Thor and uses that button. */
+    private void captureRefreshKey() {
+        final int[] downKey = {-1};
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Press the button to use")
+                .setMessage("Press the Thor button that should apply the depth slider while you play in 3D. "
+                        + "Pick one your games don't use, like L3 or R3 (clicking a stick).\n\n"
+                        + "It only does this in 3D. Switching to 2D puts your Cycle Layouts hotkey back.")
+                .setNegativeButton("Cancel", null)
+                .create();
+        dialog.setOnKeyListener(new DialogInterface.OnKeyListener() {
+            @Override public boolean onKey(DialogInterface d, int keyCode, KeyEvent event) {
+                if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_HOME
+                        || keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+                        || keyCode == KeyEvent.KEYCODE_POWER) {
+                    return false;
+                }
+                int code = keyCode == 0 ? event.getScanCode() : keyCode;
+                if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                    downKey[0] = code;
+                    return true;
+                }
+                if (event.getAction() == KeyEvent.ACTION_UP && downKey[0] == code) {
+                    d.dismiss();
+                    confirmRefreshKey(code);
+                }
+                return true; // the A that opened this dialog doesn't count
+            }
+        });
+        dialog.show();
+    }
+
+    private void confirmRefreshKey(final int code) {
+        AzaharConfig cfg = readConfig();
+        List<String> used = cfg == null ? new ArrayList<String>() : cfg.controlsUsingButton(code);
+        if (used.isEmpty()) {
+            setRefreshKey(code);
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(keyName(code) + " is already used")
+                .setMessage("Azahar already uses " + keyName(code) + " for: " + TextUtils.join(", ", used)
+                        + ".\n\nIn 3D it would refresh the settings instead of doing that. Use it anyway?")
+                .setPositiveButton("Use it", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) { setRefreshKey(code); }
+                })
+                .setNegativeButton("Pick another", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) { captureRefreshKey(); }
+                })
+                .show();
+    }
+
+    /** Saves the choice; if Azahar is in 3D right now, writes it there too. */
+    private void setRefreshKey(int code) {
+        if (code > 0) {
+            prefs.edit().putInt(KEY_REFRESH_KEY, code).apply();
+        } else {
+            prefs.edit().remove(KEY_REFRESH_KEY).apply();
+        }
+        String note = "";
+        if (hasFolderAccess()) {
+            try {
+                ContentResolver cr = getContentResolver();
+                Uri ini = SafFiles.findConfigIni(cr, treeUri());
+                if (ini != null) {
+                    String before = SafFiles.read(cr, ini);
+                    AzaharConfig cfg = new AzaharConfig(before);
+                    if (cfg.mode() == AzaharConfig.Mode.MODE_3D) {
+                        if (code > 0) {
+                            applyRefreshKey(cfg);
+                        } else {
+                            restoreCycleHotkey(cfg);
+                        }
+                        String after = cfg.toText();
+                        if (!after.equals(before)) {
+                            backup(before);
+                            SafFiles.write(cr, ini, after);
+                        }
+                        note = " Azahar uses it from the next game you start.";
+                    }
+                    String enable = cfg.get(AzaharConfig.CONTROLS, "hotkey_enable");
+                    if (code > 0 && enable != null && !enable.trim().isEmpty()) {
+                        note += " You have a Hotkey Enable button set in Azahar, so hold it while pressing "
+                                + keyName(code) + ".";
+                    }
+                }
+            } catch (Exception e) {
+                status("Couldn't save it to Azahar: " + e.getMessage(), BAD);
+                refreshButtons();
+                return;
+            }
+        }
+        refreshButtons();
+        status(code > 0
+                ? "Refresh button set to " + keyName(code) + " (3D only)." + note
+                : "No refresh button. Your Cycle Layouts hotkey stays as it is." + note, GOOD);
     }
 
     // ---- glasses choices --------------------------------------------------------------------
@@ -1824,7 +1996,9 @@ public class MainActivity extends Activity {
             SafFiles.write(cr, ini, cfg.toText());
             boolean glasses = cfg.mode() == AzaharConfig.Mode.MODE_3D;
             status("3D depth set to " + depth + "%"
-                    + (glasses ? ". Playing now? Press your Cycle Layouts hotkey in Azahar to apply it."
+                    + (glasses ? ". Playing now? Press " + (prefs.getInt(KEY_REFRESH_KEY, -1) > 0
+                                    ? keyName(prefs.getInt(KEY_REFRESH_KEY, -1)) : "your Cycle Layouts hotkey")
+                                    + " in the game to apply it."
                                : "."), GOOD);
         } catch (Exception e) {
             status("Couldn't save the depth: " + e.getMessage(), BAD);
