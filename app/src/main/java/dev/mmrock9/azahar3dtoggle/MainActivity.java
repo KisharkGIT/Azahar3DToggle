@@ -2431,6 +2431,31 @@ public class MainActivity extends Activity {
                 sl.setMargins(dp(3), dp(8), dp(3), 0);
                 box.addView(see, sl);
 
+                final int slot = AppSlots.slotFor(MainActivity.this, g);
+                TextView app = smallButton(slot > 0
+                        ? "Android app entry: \"3D Game " + slot + "\" (tap to remove it)"
+                        : "Make an Android app entry for it (to add in iiSU): opens straight into glasses mode");
+                app.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        if (slot > 0) {
+                            AppSlots.release(MainActivity.this, slot);
+                            status("Removed \"3D Game " + slot + "\" from your apps.", SUBTEXT);
+                        } else {
+                            int s = AppSlots.assign(MainActivity.this, g);
+                            if (s == 0) {
+                                status("All " + AppSlots.COUNT + " app entries are in use. Remove one from another game's menu first.", WARN);
+                            } else {
+                                status("Added \"3D Game " + s + "\" to your Android apps for " + g.name
+                                        + ". In iiSU, add that app, then rename it and give it art there.", GOOD);
+                            }
+                        }
+                        render[0].run();
+                    }
+                });
+                LinearLayout.LayoutParams apl = matchWrap();
+                apl.setMargins(dp(3), dp(8), dp(3), 0);
+                box.addView(app, apl);
+
                 TextView pin = smallButton("Add to home screen: opens straight into glasses mode");
                 pin.setOnClickListener(new View.OnClickListener() {
                     @Override public void onClick(View v) { pinToHome(g); }

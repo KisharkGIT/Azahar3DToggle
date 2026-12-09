@@ -57,6 +57,140 @@
             </intent-filter>
         </activity>
 
+        <!-- Up to 12 per-game app entries (off until a game is given one), for iiSU's app list. -->
+        <activity-alias
+            android:name=".Glasses1"
+            android:enabled="false"
+            android:exported="true"
+            android:label="3D Game 1"
+            android:targetActivity=".PlayInGlassesActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Glasses2"
+            android:enabled="false"
+            android:exported="true"
+            android:label="3D Game 2"
+            android:targetActivity=".PlayInGlassesActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Glasses3"
+            android:enabled="false"
+            android:exported="true"
+            android:label="3D Game 3"
+            android:targetActivity=".PlayInGlassesActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Glasses4"
+            android:enabled="false"
+            android:exported="true"
+            android:label="3D Game 4"
+            android:targetActivity=".PlayInGlassesActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Glasses5"
+            android:enabled="false"
+            android:exported="true"
+            android:label="3D Game 5"
+            android:targetActivity=".PlayInGlassesActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Glasses6"
+            android:enabled="false"
+            android:exported="true"
+            android:label="3D Game 6"
+            android:targetActivity=".PlayInGlassesActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Glasses7"
+            android:enabled="false"
+            android:exported="true"
+            android:label="3D Game 7"
+            android:targetActivity=".PlayInGlassesActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Glasses8"
+            android:enabled="false"
+            android:exported="true"
+            android:label="3D Game 8"
+            android:targetActivity=".PlayInGlassesActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Glasses9"
+            android:enabled="false"
+            android:exported="true"
+            android:label="3D Game 9"
+            android:targetActivity=".PlayInGlassesActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Glasses10"
+            android:enabled="false"
+            android:exported="true"
+            android:label="3D Game 10"
+            android:targetActivity=".PlayInGlassesActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Glasses11"
+            android:enabled="false"
+            android:exported="true"
+            android:label="3D Game 11"
+            android:targetActivity=".PlayInGlassesActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Glasses12"
+            android:enabled="false"
+            android:exported="true"
+            android:label="3D Game 12"
+            android:targetActivity=".PlayInGlassesActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
         <!-- Shown for a second on the Thor's lower screen while Azahar restarts with the game. -->
         <activity
             android:name=".CoverActivity"

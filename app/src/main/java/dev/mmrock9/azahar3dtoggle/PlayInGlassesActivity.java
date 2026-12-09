@@ -23,15 +23,24 @@ public class PlayInGlassesActivity extends Activity {
         super.onCreate(savedInstanceState);
         Intent in = getIntent();
         Uri game = in == null ? null : in.getData();
+        String slotFile = null, slotName = null;
+        int slot = AppSlots.slotOf(in);
+        if (game == null && slot > 0) {
+            // Opened from one of the per-game app entries ("3D Game 3")
+            String uri = AppSlots.uri(this, slot);
+            if (uri != null) game = Uri.parse(uri);
+            slotFile = AppSlots.file(this, slot);
+            slotName = AppSlots.name(this, slot);
+        }
         if (game == null && in != null) game = fromExtras(in);
         if (game != null) {
             Intent play = new Intent(this, MainActivity.class);
             play.setAction(MainActivity.ACTION_PLAY_GLASSES);
             play.putExtra(MainActivity.EXTRA_URI, game.toString());
-            String name = displayName(game);
+            String name = slotFile != null ? slotFile : displayName(game);
             if (name != null) {
                 play.putExtra(MainActivity.EXTRA_FILE, name);
-                play.putExtra(MainActivity.EXTRA_NAME, RomInfo.nameFromFile(name));
+                play.putExtra(MainActivity.EXTRA_NAME, slotName != null ? slotName : RomInfo.nameFromFile(name));
             }
             play.setData(game);
             play.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP
