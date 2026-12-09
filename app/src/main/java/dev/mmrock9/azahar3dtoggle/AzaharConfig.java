@@ -46,6 +46,7 @@ public final class AzaharConfig {
     /** Landscape Screen Layout: 1 = Single Screen, 5 = Custom Layout (Android numbering). */
     static final String LAYOUT_OPTION = "layout_option";
     static final String LAYOUT_SINGLE = "1";
+    static final String LAYOUT_LARGE = "2";
     static final String LAYOUT_CUSTOM = "5";
     /** Portrait Screen Layout: 0 = Top Full Width, 1 = Custom Layout. */
     static final String PORTRAIT_LAYOUT_OPTION = "portrait_layout_option";
@@ -171,12 +172,31 @@ public final class AzaharConfig {
 
     /** Normal Thor play: top screen on the Thor's top screen, touch screen on the lower screen. */
     public void apply2D() {
+        apply2D(GLASSES_FULL);
+    }
+
+    /**
+     * Normal Thor play. The top screen shows just the 3DS top screen (Full Screen), or a big top
+     * screen with a small bottom screen (Both Screens, Azahar's Large Screen layout) - handy when
+     * the glasses mirror the Thor's top screen. The lower screen always gets the touch screen.
+     */
+    public void apply2D(int layout) {
         set(RENDERER, WHICH_DISPLAY, "0");
         set(LAYOUT, SWAP, "false");
         set(LAYOUT, ENABLE_SECONDARY, "true");
         set(LAYOUT, SECONDARY_LAYOUT, SECONDARY_BOTTOM);
-        set(LAYOUT, LAYOUT_OPTION, LAYOUT_SINGLE);
+        set(LAYOUT, LAYOUT_OPTION, layout == GLASSES_BOTH ? LAYOUT_LARGE : LAYOUT_SINGLE);
         set(LAYOUT, PORTRAIT_LAYOUT_OPTION, "0");
+    }
+
+    /** Changes only the layout choice, for whichever mode Azahar is set to now. */
+    public void applyLayout(int layout) {
+        Mode m = mode();
+        if (m == Mode.MODE_3D) {
+            set(LAYOUT, SECONDARY_LAYOUT, layout == GLASSES_BOTH ? SECONDARY_LARGE : SECONDARY_TOP);
+        } else if (m == Mode.MODE_2D) {
+            set(LAYOUT, LAYOUT_OPTION, layout == GLASSES_BOTH ? LAYOUT_LARGE : LAYOUT_SINGLE);
+        }
     }
 
     /** The Cycle Layouts list as written in the file ("" when unset). */

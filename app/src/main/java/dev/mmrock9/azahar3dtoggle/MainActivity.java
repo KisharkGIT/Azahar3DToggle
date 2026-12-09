@@ -253,7 +253,6 @@ public class MainActivity extends Activity {
         super.onWindowFocusChanged(hasFocus);
         // The cursor only breathes while this screen has the controls (like the 3DS menu).
         if (hasFocus) {
-            readyAt = Math.max(readyAt, android.os.SystemClock.uptimeMillis() + IGNORE_PRESSES_MS);
             startPulse();
         } else {
             stopPulse();
@@ -539,7 +538,7 @@ public class MainActivity extends Activity {
         root.addView(stereoRow, matchWrap());
 
         // Glasses layout: top screen only, or both screens
-        root.addView(section("Glasses layout"), matchWrap());
+        root.addView(section("Layout (glasses, and the Thor's top screen in 2D)"), matchWrap());
         LinearLayout layoutRow = new LinearLayout(this);
         layoutRow.setOrientation(LinearLayout.HORIZONTAL);
         layoutFull = optionCard(Preview.FULL, "Full Screen", "Only the top screen");
@@ -892,8 +891,21 @@ public class MainActivity extends Activity {
         lowerButton.setText("Lower screen: " + (lower == null ? "Auto" : lower));
         res3dButton.setText("Glasses: " + Screens.resolutionLabel(prefs.getInt(KEY_RES_3D, DEFAULT_RES_3D)));
         res2dButton.setText("Thor 2D: " + Screens.resolutionLabel(prefs.getInt(KEY_RES_2D, DEFAULT_RES_2D)));
+        int total = games == null ? 0 : games.size();
+        int jingles = 0;
+        int named = 0;
+        if (games != null) {
+            for (GameLibrary.Game g : games) {
+                if (g.soundPath != null) jingles++;
+                if (g.iconPath != null) named++;
+            }
+        }
+        String found = "\nGame jingles found: " + jingles + " of " + total;
+        if (total > 0 && jingles == 0 && named == 0) {
+            found += " (these games can't be read: encrypted or compressed)";
+        }
         soundsButton.setText("Sound when a game is selected: "
-                + (prefs.getBoolean(KEY_SOUNDS, true) ? "ON" : "OFF"));
+                + (prefs.getBoolean(KEY_SOUNDS, true) ? "ON" : "OFF") + found);
         String sf = prefs.getString(KEY_SOUNDS_FOLDER, null);
         soundsFolderButton.setText(sf == null
                 ? "Sounds folder: none (uses each game's own 3DS jingle)"
@@ -1672,7 +1684,7 @@ public class MainActivity extends Activity {
         String before = SafFiles.read(cr, ini);
         backup(before);
         AzaharConfig cfg = new AzaharConfig(before);
-        cfg.apply2D();
+        cfg.apply2D(prefs.getInt(KEY_GLASSES_LAYOUT, AzaharConfig.GLASSES_FULL));
         cfg.setResolution(prefs.getInt(KEY_RES_2D, DEFAULT_RES_2D));
         if (prefs.contains(KEY_ORIG_CYCLE)) {
             cfg.setLayoutsToCycle(prefs.getString(KEY_ORIG_CYCLE, ""));
@@ -1720,7 +1732,25 @@ public class MainActivity extends Activity {
         String what = KEY_STEREO.equals(key)
                 ? (value == 1 ? "3D picture" : "Flat picture (glasses stay in normal mode)")
                 : (value == AzaharConfig.GLASSES_BOTH ? "Both Screens" : "Full Screen");
-        status(what + ". Used the next time you start a game from the home page.", GOOD);
+        // Save it to Azahar now for whichever mode it's in, so iiSU launches get it too.
+        if (KEY_GLASSES_LAYOUT.equals(key) && hasFolderAccess()) {
+            try {
+                ContentResolver cr = getContentResolver();
+                Uri ini = SafFiles.findConfigIni(cr, treeUri());
+                if (ini != null) {
+                    String before = SafFiles.read(cr, ini);
+                    AzaharConfig cfg = new AzaharConfig(before);
+                    cfg.applyLayout(value);
+                    String after = cfg.toText();
+                    if (!after.equals(before)) {
+                        backup(before);
+                        SafFiles.write(cr, ini, after);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        status(what + ". Used the next time a game starts.", GOOD);
     }
 
     // ---- depth ------------------------------------------------------------------------------
