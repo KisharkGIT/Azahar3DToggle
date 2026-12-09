@@ -87,6 +87,18 @@ user folder, so settings and saves are the same.
 
 ## Notes
 
+- **Home page:** add your games folder in Settings (cog, or Start). Picking a game sets Azahar up
+  for the glasses, restarts it and starts the game on the Thor's lower screen. **2D** puts Azahar
+  back for normal Thor play (iiSU).
+- **Live depth:** set a button for Azahar's *Cycle Layouts* hotkey. In glasses mode the app limits
+  the cycle list to the current layout, so the hotkey just makes Azahar re-read its settings: move
+  the depth slider, press the hotkey.
+- **Thor screens:** Settings > Thor screens learns the Thor's "Turn off handheld console's screen"
+  switch (flip it once while the app watches). With a one-time ADB permission
+  (`adb shell pm grant dev.mmrock9.azahar3dtoggle android.permission.WRITE_SECURE_SETTINGS`) the
+  app keeps the screens on for glasses games and turns the switch back on for 2D or when the
+  glasses are unplugged.
+
 - **Controls not responding?** The Thor sends buttons to the screen that has focus (grey AYN
   button > Focus Mode). In 2D, Azahar runs on the top screen: lock focus to **Top** so tapping the
   touch screen doesn't move the controls. In 3D, Azahar runs on the lower screen: use **Bottom** or

@@ -30,7 +30,7 @@ echo "  android.jar: $ANDROID_JAR"
 rm -rf build && mkdir -p build/classes
 
 # Manifest with package + version filled in
-sed "s#<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">#<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" package=\"$PKG\" android:versionCode=\"$versionCode\" android:versionName=\"$versionName\">\n    <uses-sdk android:minSdkVersion=\"26\" android:targetSdkVersion=\"34\" />#" \
+sed "s#<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">#<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\" package=\"$PKG\" android:versionCode=\"$versionCode\" android:versionName=\"$versionName\">\n    <uses-sdk android:minSdkVersion=\"26\" android:targetSdkVersion=\"30\" />#" \
   app/src/main/AndroidManifest.xml > build/AndroidManifest.xml
 
 "$AAPT2" compile --dir app/src/main/res -o build/res.zip
