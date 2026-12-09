@@ -94,6 +94,11 @@ user folder, so settings and saves are the same.
   Thor when not (turn **Auto 3D with the glasses** off in Settings > Games to have it follow the app's
   2D | 3D toggle while the glasses are plugged in); **Always in the glasses** (`.PlayInGlassesActivity`) forces 3D. Other frontends: the
   same activities take the game file as ACTION_VIEW data, like Azahar.
+- **Instant Replay (Settings > Instant Replay):** keeps the last 15 s to 2 min of gameplay in memory and
+  saves it as an MP4 (Movies/Azahar Replays) from a floating ⏺ Save button on the lower screen or the
+  notification. Game sound and mic are optional. Android asks for screen-recording permission when Replay
+  starts, and only lets apps record the Thor's top screen. Replays has a player with Share, Delete, a 2D/3D
+  view for side-by-side clips, and "Watch in glasses".
 - **Notices when Azahar closes:** with Android's Usage access turned on for the app, closing Azahar
   yourself takes the app back to your games.
 - **In the glasses while browsing (glasses mode):** the selected game's 3D banner (at its depth) or the

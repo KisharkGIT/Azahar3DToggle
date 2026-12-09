@@ -85,6 +85,11 @@ public class MainActivity extends Activity {
     private static final int REQ_PICK_GAMES = 2;
     private static final int REQ_PICK_SOUNDS = 3;
     private static final int REQ_PICK_IISU = 40;
+    private static final int REQ_REPLAY = 41;
+    private static final int REQ_REPLAY_GAME = 42;
+    private GameLibrary.Game pendingReplayGame;
+    private int pendingReplayHow;
+    private boolean skipReplayGate;
     private static final int REQ_PICK_GAME_SOUND = 4;
     private static final String KEY_MENU_SOUNDS = "menu_sounds";
     private static final String KEY_PERF_PRESET = "perf_preset";
@@ -125,6 +130,7 @@ public class MainActivity extends Activity {
     private static final String PAGE_SCREENS = "Screens";
     private static final String PAGE_SOUNDS = "Sounds";
     private static final String PAGE_ABOUT = "About and updates";
+    private static final String PAGE_REPLAY = "Instant Replay";
     private static final String KEY_SOUNDS = "selection_sounds";
     private static final String KEY_SOUNDS_FOLDER = "sounds_folder";
     private static final long SOUND_DELAY_MS = 350;
@@ -697,6 +703,8 @@ public class MainActivity extends Activity {
             buildSoundsPage(root);
         } else if (PAGE_BACKUPS.equals(settingsPage)) {
             buildBackupsPage(root);
+        } else if (PAGE_REPLAY.equals(settingsPage)) {
+            buildReplayPage(root);
         } else {
             buildAboutPage(root);
         }
@@ -748,6 +756,12 @@ public class MainActivity extends Activity {
         root.addView(categoryTile(glyph("♪"), PAGE_SOUNDS,
                 "Menu sounds " + (prefs.getBoolean(KEY_MENU_SOUNDS, true) ? "on" : "off")
                         + " · game sounds " + (prefs.getBoolean(KEY_SOUNDS, true) ? "on" : "off"), PAGE_SOUNDS));
+        android.content.SharedPreferences rp = ReplayService.prefs(this);
+        root.addView(categoryTile(glyph("⏺"), PAGE_REPLAY,
+                (ReplayService.isRunning() ? "Recording now" : rp.getBoolean(ReplayService.KEY_ENABLED, false)
+                        ? "On (starts with a game)" : "Off")
+                        + " · last " + rp.getInt(ReplayService.KEY_SECONDS, 30) + " s"
+                        + " · mic " + (rp.getBoolean(ReplayService.KEY_MIC, false) ? "on" : "off"), PAGE_REPLAY));
         String lastBackup = prefs.getString(KEY_LAST_BACKUP_INFO, null);
         root.addView(categoryTile(glyph("⇩"), PAGE_BACKUPS,
                 (prefs.getBoolean(KEY_AUTO_BACKUP, true) ? "Daily automatic backup on" : "Automatic backup off")
@@ -967,6 +981,149 @@ public class MainActivity extends Activity {
                 + "they're plugged in and in 2D on the Thor when they aren't (pick \"Always in the glasses\" "
                 + "under Choose Core to force 3D). If an iiSU update resets its emulator list, tap the button again.\n"
                 + "By hand instead (Custom Launch Command):\n  " + IisuSetup.command(getPackageName(), ".PlayAuto")), matchWrap());
+    }
+
+    // ---- Instant Replay ---------------------------------------------------------------------------
+
+    /** With Replay on but not running, asks Android for screen recording first, then starts the game. */
+    private boolean replayGate(GameLibrary.Game g, int how) {
+        if (skipReplayGate) {
+            skipReplayGate = false;
+            return false;
+        }
+        if (!ReplayService.prefs(this).getBoolean(ReplayService.KEY_ENABLED, false) || ReplayService.isRunning()) return false;
+        pendingReplayGame = g;
+        pendingReplayHow = how;
+        try {
+            android.media.projection.MediaProjectionManager mpm =
+                    (android.media.projection.MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+            startActivityForResult(mpm.createScreenCaptureIntent(), REQ_REPLAY_GAME);
+            return true;
+        } catch (Exception e) {
+            pendingReplayGame = null;
+            return false;
+        }
+    }
+
+    private void startReplayNow() {
+        try {
+            android.media.projection.MediaProjectionManager mpm =
+                    (android.media.projection.MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+            startActivityForResult(mpm.createScreenCaptureIntent(), REQ_REPLAY);
+        } catch (Exception e) {
+            status("Couldn't ask for screen recording: " + e.getMessage(), BAD);
+        }
+    }
+
+    private void needMicPermission() {
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {android.Manifest.permission.RECORD_AUDIO}, 43);
+        }
+    }
+
+    private void buildReplayPage(LinearLayout root) {
+        final android.content.SharedPreferences rp = ReplayService.prefs(this);
+        final boolean enabled = rp.getBoolean(ReplayService.KEY_ENABLED, false);
+        boolean live = ReplayService.isRunning();
+        root.addView(setupText("Keeps the last few seconds of gameplay so you can save a clip after something "
+                + "happens. Tap the floating ⏺ Save button on the lower screen (or Save in the notification). "
+                + "Clips go to Movies/" + ReplayService.FOLDER + ", ready to send to friends."), matchWrap());
+
+        root.addView(section("Instant Replay"), matchWrap());
+        TextView onOff = smallButton("Instant Replay: " + (enabled ? "ON" : "OFF")
+                + (enabled ? " (starts when you start a game)" : ""));
+        onOff.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                rp.edit().putBoolean(ReplayService.KEY_ENABLED, !enabled).apply();
+                if (enabled && ReplayService.isRunning()) ReplayService.stop(MainActivity.this);
+                if (!enabled) needMicPermission();
+                buildUi();
+            }
+        });
+        addRow(root, onOff);
+        TextView now = smallButton(live ? "Recording now. Tap to stop" : "Start recording now (to test it)");
+        now.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (ReplayService.isRunning()) {
+                    ReplayService.stop(MainActivity.this);
+                    ui.postDelayed(new Runnable() { @Override public void run() { buildUi(); } }, 400);
+                } else {
+                    needMicPermission();
+                    startReplayNow();
+                }
+            }
+        });
+        addRow(root, now);
+        TextView open = smallButton("Watch replays");
+        open.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { startActivity(new Intent(MainActivity.this, ReplayActivity.class)); }
+        });
+        addRow(root, open);
+        if (!ReplayService.lastNote.isEmpty()) root.addView(setupText(ReplayService.lastNote), matchWrap());
+
+        root.addView(section("Clip length"), matchWrap());
+        LinearLayout lens = new LinearLayout(this);
+        final int cur = rp.getInt(ReplayService.KEY_SECONDS, 30);
+        for (final int secs : new int[] {15, 30, 60, 120}) {
+            TextView t = smallButton((secs == cur ? "● " : "") + (secs < 60 ? secs + " s" : (secs / 60) + " min"));
+            t.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    rp.edit().putInt(ReplayService.KEY_SECONDS, secs).apply();
+                    status("Clip length " + (secs < 60 ? secs + " s" : (secs / 60) + " min")
+                            + (ReplayService.isRunning() ? ". Applies next time Replay starts." : "."), GOOD);
+                    buildUi();
+                }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1);
+            lp.setMargins(dp(3), dp(4), dp(3), dp(4));
+            lens.addView(t, lp);
+        }
+        root.addView(lens, matchWrap());
+
+        root.addView(section("Sound and controls"), matchWrap());
+        final boolean gameAudio = rp.getBoolean(ReplayService.KEY_GAME_AUDIO, true);
+        final boolean mic = rp.getBoolean(ReplayService.KEY_MIC, false);
+        final boolean button = rp.getBoolean(ReplayService.KEY_BUTTON, true);
+        TextView ga = smallButton("Game sound: " + (gameAudio ? "ON" : "OFF"));
+        ga.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                rp.edit().putBoolean(ReplayService.KEY_GAME_AUDIO, !gameAudio).apply();
+                if (!gameAudio) needMicPermission();
+                buildUi();
+            }
+        });
+        TextView mc = smallButton("Microphone: " + (mic ? "ON" : "OFF"));
+        mc.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                rp.edit().putBoolean(ReplayService.KEY_MIC, !mic).apply();
+                if (!mic) needMicPermission();
+                buildUi();
+            }
+        });
+        LinearLayout sound = new LinearLayout(this);
+        addPair(sound, ga, mc, true);
+        root.addView(sound, matchWrap());
+        TextView fb = smallButton("Floating ⏺ Save button on the lower screen: " + (button ? "ON" : "OFF")
+                + (button && !android.provider.Settings.canDrawOverlays(this) ? " (needs permission: tap)" : ""));
+        fb.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (button && !android.provider.Settings.canDrawOverlays(MainActivity.this)) {
+                    try {
+                        startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:" + getPackageName())));
+                    } catch (Exception ignored) {
+                    }
+                    return;
+                }
+                rp.edit().putBoolean(ReplayService.KEY_BUTTON, !button).apply();
+                buildUi();
+            }
+        });
+        addRow(root, fb);
+        root.addView(setupText("Sound and mic changes apply the next time Replay starts. Android asks for "
+                + "permission to record the screen each time Replay starts (it stays on across games until you stop it). "
+                + "Android only lets apps record the Thor's top screen, so that's what clips show. To check what "
+                + "that is in glasses mode: Start recording now, play a few seconds, Save, then Watch replays."), matchWrap());
     }
 
     private Uri iisuTree() {
@@ -3674,6 +3831,8 @@ public class MainActivity extends Activity {
 
     /** how: the 2D | 3D toggle decides, or always the glasses (shortcuts), or always 2D. */
     private void launchGame(final GameLibrary.Game g, int how) {
+        if (replayGate(g, how)) return;
+        ReplayService.setGame(this, g.name);
         stopSound();
         dismissPreview();
         blip(UiSounds.OPEN);
@@ -5100,6 +5259,25 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_REPLAY || requestCode == REQ_REPLAY_GAME) {
+            if (resultCode == RESULT_OK && data != null) {
+                ReplayService.start(this, resultCode, data,
+                        pendingReplayGame != null && requestCode == REQ_REPLAY_GAME ? pendingReplayGame.name : null);
+                status("Instant Replay is on.", GOOD);
+            } else {
+                status("Screen recording wasn't allowed, so Replay is off for now.", WARN);
+            }
+            if (requestCode == REQ_REPLAY_GAME && pendingReplayGame != null) {
+                final GameLibrary.Game g = pendingReplayGame;
+                final int how = pendingReplayHow;
+                pendingReplayGame = null;
+                skipReplayGate = true;
+                ui.postDelayed(new Runnable() { @Override public void run() { launchGame(g, how); } }, 300);
+            } else if (showingSettings) {
+                ui.postDelayed(new Runnable() { @Override public void run() { buildUi(); } }, 500);
+            }
+            return;
+        }
         if (requestCode == REQ_PICK_IISU) {
             if (resultCode != RESULT_OK || data == null || data.getData() == null) {
                 status("No folder chosen, so iiSU wasn't changed.", WARN);

@@ -10,6 +10,11 @@
     <!-- Optional (Usage access switch): notices when you close Azahar yourself. -->
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
 
+    <!-- Instant Replay: recording the screen in the background, game sound / mic, the floating Save button. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
     <!-- Lets this app see and open Azahar (Android hides other apps by default). -->
     <queries>
         <package android:name="org.azahar_emu.azahar.plus3d" />
@@ -19,6 +24,7 @@
 
     <application
         android:allowBackup="false"
+        android:largeHeap="true"
         android:icon="@mipmap/ic_launcher"
         android:label="Azahar 3D Toggle"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen">
@@ -56,6 +62,17 @@
                 <data android:scheme="file" />
             </intent-filter>
         </activity>
+
+        <!-- Instant Replay -->
+        <service
+            android:name=".ReplayService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+        <activity
+            android:name=".ReplayActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|keyboard|keyboardHidden|navigation"
+            android:exported="false"
+            android:label="Replays" />
 
         <!-- For iiSU's "Azahar 3D Toggle" emulator entry: 3D in the glasses if they're plugged in, else 2D. -->
         <activity-alias
