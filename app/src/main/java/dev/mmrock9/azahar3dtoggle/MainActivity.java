@@ -159,6 +159,8 @@ public class MainActivity extends Activity {
     private GridView grid;
     private GameAdapter adapter;
     private int selectedPos = -1;
+    private TextView seg2d;
+    private TextView seg3d;
     private TextView selName;
     private TextView selPublisher;
     private TextView startButton;
@@ -306,17 +308,28 @@ public class MainActivity extends Activity {
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView twoD = text("2D", 20, ACCENT_2D, true);
-        twoD.setGravity(Gravity.CENTER);
-        twoD.setFocusable(true);
-        twoD.setClickable(true);
-        twoD.setMinWidth(dp(64));
-        twoD.setPadding(dp(14), dp(8), dp(14), dp(8));
-        twoD.setBackground(cardBackground(ACCENT_2D, 2));
-        twoD.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { confirm2D(); }
+        // 2D | 3D toggle: the lit side is what Azahar is set to now; press to switch.
+        LinearLayout toggle = new LinearLayout(this);
+        toggle.setOrientation(LinearLayout.HORIZONTAL);
+        toggle.setGravity(Gravity.CENTER_VERTICAL);
+        toggle.setFocusable(true);
+        toggle.setClickable(true);
+        toggle.setPadding(dp(4), dp(4), dp(4), dp(4));
+        toggle.setBackground(cardBackground(BORDER, 2));
+        seg2d = text("2D", 17, SUBTEXT, true);
+        seg3d = text("3D", 17, SUBTEXT, true);
+        for (TextView seg : new TextView[] {seg2d, seg3d}) {
+            seg.setGravity(Gravity.CENTER);
+            seg.setMinWidth(dp(46));
+            seg.setPadding(dp(12), dp(6), dp(12), dp(6));
+            toggle.addView(seg, wrap());
+        }
+        toggle.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                confirmSwitch(currentMode() != AzaharConfig.Mode.MODE_3D);
+            }
         });
-        bar.addView(twoD, wrap());
+        bar.addView(toggle, wrap());
 
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
@@ -818,6 +831,7 @@ public class MainActivity extends Activity {
         prefs.edit().putInt(KEY_DEPTH, depth).apply();
         if (!depthSavePending) setDepthUi(depth, null);
 
+        if (seg2d != null) showModeToggle(mode);
         if (subtitle != null) {
             String where;
             if (!hasFolderAccess()) where = "Choose your Azahar folder in Settings (⚙)";
@@ -957,6 +971,7 @@ public class MainActivity extends Activity {
         }
         selName.setText(scanning ? "Looking for games…" : "No games yet");
         selPublisher.setText("");
+        selPublisher.setVisibility(View.GONE);
         if (gameFolders().isEmpty()) {
             emptyText.setText("Add the folder where your 3DS games are.\n"
                     + "They'll show up here, and picking one starts it in 3D.");
@@ -1000,8 +1015,10 @@ public class MainActivity extends Activity {
         GameLibrary.Game g = games.get(position);
         selectedUri = g.uri;
         selName.setText(g.name);
-        String sub = g.publisher != null && !g.publisher.isEmpty() ? g.publisher : g.fileName;
-        selPublisher.setText(sub);
+        // Just the game's name, plus its publisher when the game file has one (never the file name).
+        boolean hasPublisher = g.publisher != null && !g.publisher.isEmpty();
+        selPublisher.setText(hasPublisher ? g.publisher : "");
+        selPublisher.setVisibility(hasPublisher ? View.VISIBLE : View.GONE);
         for (int i = 0; i < grid.getChildCount(); i++) {
             View v = grid.getChildAt(i);
             if (v instanceof GameTile) {
@@ -1300,42 +1317,11 @@ public class MainActivity extends Activity {
         ContentResolver cr = getContentResolver();
         Uri tree = treeUri();
         try {
-            Uri ini = SafFiles.findConfigIni(cr, tree);
-            if (ini == null) {
-                status("Couldn't find config/config.ini in " + prettyFolder(tree)
-                        + ". Choose the folder Azahar uses in Settings.", BAD);
+            String problem = writeGlassesConfig(lower, stereo);
+            if (problem != null) {
+                status(problem, BAD);
                 return;
             }
-            String before = SafFiles.read(cr, ini);
-            backup(before);
-            AzaharConfig cfg = new AzaharConfig(before);
-            if (!prefs.contains(KEY_ORIG_CYCLE)) {
-                String current = cfg.layoutsToCycle();
-                if (!current.equals(AzaharConfig.LAYOUT_CUSTOM)) {
-                    prefs.edit().putString(KEY_ORIG_CYCLE, current).apply();
-                }
-            }
-            int depth = currentDepth();
-            Display.Mode m = lower.getMode();
-            int w = m.getPhysicalWidth();
-            int h = m.getPhysicalHeight();
-            if (!Screens.isHandheldSize(w, h)) {
-                w = prefs.getInt(KEY_LOWER_W, 1240);
-                h = prefs.getInt(KEY_LOWER_H, 1080);
-            } else {
-                prefs.edit().putInt(KEY_LOWER_W, w).putInt(KEY_LOWER_H, h).apply();
-            }
-            cfg.apply3D(depth, w, h, stereo,
-                    prefs.getInt(KEY_GLASSES_LAYOUT, AzaharConfig.GLASSES_FULL));
-            cfg.setResolution(prefs.getInt(KEY_RES_3D, DEFAULT_RES_3D));
-            cfg.setLayoutsToCycle(AzaharConfig.LAYOUT_CUSTOM);
-            String after = cfg.toText();
-            if (!after.equals(before)) SafFiles.write(cr, ini, after);
-            if (new AzaharConfig(SafFiles.read(cr, ini)).mode() != AzaharConfig.Mode.MODE_3D) {
-                status("Azahar's settings didn't save as expected. Try again.", BAD);
-                return;
-            }
-            prefs.edit().putInt(KEY_DEPTH, depth).apply();
 
             boolean fixed = false;
             if (prefs.getBoolean(KEY_FIX_AT_LAUNCH, true) && g.programId != 0) {
@@ -1367,6 +1353,50 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             status("Couldn't start the game: " + e.getMessage(), BAD);
         }
+    }
+
+    /**
+     * Sets Azahar up for the glasses: top screen (or both) in the glasses, touch screen filling
+     * the Thor's lower screen. Returns a problem to show, or null when it worked.
+     */
+    private String writeGlassesConfig(Display lower, boolean stereo) throws Exception {
+        ContentResolver cr = getContentResolver();
+        Uri tree = treeUri();
+        Uri ini = SafFiles.findConfigIni(cr, tree);
+        if (ini == null) {
+            return "Couldn't find config/config.ini in " + prettyFolder(tree)
+                    + ". Choose the folder Azahar uses in Settings.";
+        }
+        String before = SafFiles.read(cr, ini);
+        backup(before);
+        AzaharConfig cfg = new AzaharConfig(before);
+        if (!prefs.contains(KEY_ORIG_CYCLE)) {
+            String current = cfg.layoutsToCycle();
+            if (!current.equals(AzaharConfig.LAYOUT_CUSTOM)) {
+                prefs.edit().putString(KEY_ORIG_CYCLE, current).apply();
+            }
+        }
+        int depth = currentDepth();
+        int w = prefs.getInt(KEY_LOWER_W, 1240); // AYN Thor lower screen: 1240 x 1080
+        int h = prefs.getInt(KEY_LOWER_H, 1080);
+        if (lower != null) {
+            Display.Mode m = lower.getMode();
+            if (Screens.isHandheldSize(m.getPhysicalWidth(), m.getPhysicalHeight())) {
+                w = m.getPhysicalWidth();
+                h = m.getPhysicalHeight();
+                prefs.edit().putInt(KEY_LOWER_W, w).putInt(KEY_LOWER_H, h).apply();
+            }
+        }
+        cfg.apply3D(depth, w, h, stereo, prefs.getInt(KEY_GLASSES_LAYOUT, AzaharConfig.GLASSES_FULL));
+        cfg.setResolution(prefs.getInt(KEY_RES_3D, DEFAULT_RES_3D));
+        cfg.setLayoutsToCycle(AzaharConfig.LAYOUT_CUSTOM);
+        String after = cfg.toText();
+        if (!after.equals(before)) SafFiles.write(cr, ini, after);
+        if (new AzaharConfig(SafFiles.read(cr, ini)).mode() != AzaharConfig.Mode.MODE_3D) {
+            return "Azahar's settings didn't save as expected. Try again.";
+        }
+        prefs.edit().putInt(KEY_DEPTH, depth).apply();
+        return null;
     }
 
     /** Removes one game's own screen/3D settings (keeping a copy). Returns true if it had any. */
@@ -1406,18 +1436,75 @@ public class MainActivity extends Activity {
         return null;
     }
 
-    // ---- back to 2D -------------------------------------------------------------------------
+    // ---- the 2D / 3D toggle -----------------------------------------------------------------
 
-    private void confirm2D() {
+    private void showModeToggle(AzaharConfig.Mode mode) {
+        boolean is3d = mode == AzaharConfig.Mode.MODE_3D;
+        boolean is2d = mode == AzaharConfig.Mode.MODE_2D;
+        styleSegment(seg2d, is2d, ACCENT_2D);
+        styleSegment(seg3d, is3d, ACCENT_3D);
+    }
+
+    private void styleSegment(TextView seg, boolean active, int accent) {
+        if (active) {
+            GradientDrawable pill = new GradientDrawable();
+            pill.setColor(accent);
+            pill.setCornerRadius(dp(10));
+            seg.setBackground(pill);
+            seg.setTextColor(BG);
+        } else {
+            seg.setBackground(null);
+            seg.setTextColor(SUBTEXT);
+        }
+    }
+
+    private void confirmSwitch(final boolean to3d) {
         new AlertDialog.Builder(this)
-                .setTitle("Back to 2D?")
-                .setMessage("Azahar goes back to normal Thor play, so games from iiSU open in 2D.\n\n"
-                        + "This closes Azahar if it's open, so save your game first.")
-                .setPositiveButton("Switch to 2D", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int w) { switchTo2D(); }
-                })
+                .setTitle(to3d ? "Switch to 3D?" : "Switch to 2D?")
+                .setMessage((to3d
+                        ? "Azahar gets set up for the glasses: top screen in the glasses, touch "
+                          + "screen on the Thor's lower screen. Start games from this page so they "
+                          + "open on the lower screen."
+                        : "Azahar goes back to normal Thor play, so games from iiSU open in 2D.")
+                        + "\n\nThis closes Azahar if it's open, so save your game first.")
+                .setPositiveButton(to3d ? "Switch to 3D" : "Switch to 2D",
+                        new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface d, int w) {
+                                if (to3d) {
+                                    switchTo3D();
+                                } else {
+                                    switchTo2D();
+                                }
+                            }
+                        })
                 .setNegativeButton("Cancel", null)
                 .show();
+    }
+
+    private void switchTo3D() {
+        if (!hasFolderAccess()) {
+            status("First choose your Azahar folder (Settings ⚙ > Azahar folder).", WARN);
+            showSettings(true);
+            return;
+        }
+        ui.removeCallbacks(saveDepthSoon);
+        depthSavePending = false;
+        boolean stereo = prefs.getInt(KEY_STEREO, 1) == 1;
+        try {
+            String problem = writeGlassesConfig(screenState().lower, stereo);
+            if (problem != null) {
+                status(problem, BAD);
+                return;
+            }
+        } catch (Exception e) {
+            status("Couldn't change Azahar's settings: " + e.getMessage(), BAD);
+            return;
+        }
+        closeAzahar();
+        thorKeepScreensOn();
+        status("3D is on. Pick a game here and it opens on the Thor's lower screen, with the top "
+                + "screen in your glasses.", GOOD);
+        refresh();
     }
 
     private void switchTo2D() {
