@@ -20,7 +20,9 @@ final class BannerShaders {
             + "attribute vec2 aUv2;\n"
             + "uniform mat4 uMvp;\n"
             + "uniform mat3 uNormalMatrix;\n"
+            + "uniform mat4 uMv;\n"
             + "varying vec3 vNormal;\n"
+            + "varying vec3 vView;\n"
             + "varying vec4 vColor;\n"
             + "varying vec2 vUv0;\n"
             + "varying vec2 vUv1;\n"
@@ -28,6 +30,7 @@ final class BannerShaders {
             + "void main() {\n"
             + "  gl_Position = uMvp * vec4(aPos, 1.0);\n"
             + "  vNormal = uNormalMatrix * aNormal;\n"
+            + "  vView = -(uMv * vec4(aPos, 1.0)).xyz;\n"
             + "  vColor = aColor;\n"
             + "  vUv0 = aUv0;\n"
             + "  vUv1 = aUv1;\n"
@@ -36,6 +39,80 @@ final class BannerShaders {
 
     /** The fragment shader for one material. */
     static String fragment(BannerModel.Material m) {
+        return fragment(m, null);
+    }
+
+    static boolean usesLuts(BannerModel.Material m, BannerModel.Light light) {
+        if (light == null || !m.fragmentLighting) return false;
+        for (BannerModel.Lut l : m.luts) if (l != null) return true;
+        return false;
+    }
+
+    private static String num(float v) {
+        if (Float.isNaN(v) || Float.isInfinite(v)) v = 0;
+        String t = Float.toString(v);
+        return t.contains("E") ? String.format(java.util.Locale.US, "%.8f", v) : t;
+    }
+
+    private static String vec3(float[] a) {
+        return "vec3(" + num(a[0]) + ", " + num(a[1]) + ", " + num(a[2]) + ")";
+    }
+
+    private static String vec3(float[] a, float[] b) {
+        return vec3(new float[] {a[0] * b[0], a[1] * b[1], a[2] * b[2]});
+    }
+
+    private static final String[] LUT_INPUTS = {"nh", "vh", "nv", "ln", "1.0", "1.0"};
+
+    /** scale * table(input) for the material's LUT at row i (of 8 rows in uLut). */
+    private static String lut(BannerModel.Lut l, int row) {
+        String x = LUT_INPUTS[Math.max(0, Math.min(5, l.input))];
+        String u = l.abs
+                ? "(clamp(abs(" + x + "), 0.0, 1.0) * 255.0 + 0.5) / 256.0"
+                : "(clamp(" + x + " * 128.0 + 128.0, 0.0, 255.0) + 0.5) / 256.0";
+        return "(" + num(l.scale) + " * texture2D(uLut, vec2(" + u + ", " + num((row + 0.5f) / 8f) + ")).r)";
+    }
+
+    /**
+     * The 3DS's fragment lighting for one directional light, the way Citra writes it. The
+     * NintendoWare runtime multiplies the material's colours into the light's, so both go in.
+     */
+    private static void realLighting(StringBuilder s, BannerModel.Material m, BannerModel.Light L) {
+        BannerModel.Lut[] t = m.luts;
+        int f = m.lightingFlags;
+        s.append("  vec3 v = normalize(vView);\n")
+                .append("  vec3 l = ").append(vec3(L.toLight)).append(";\n")
+                .append("  vec3 hv = normalize(l + v);\n")
+                .append("  float ln = dot(l, n);\n")
+                .append("  float nh = dot(n, hv);\n")
+                .append("  float vh = dot(v, hv);\n")
+                .append("  float nv = dot(n, v);\n")
+                .append("  float dotp = ").append(L.twoSided ? "abs(ln)" : "max(ln, 0.0)").append(";\n")
+                .append("  float clampH = ").append((f & 1) != 0 ? "ln <= 0.0 ? 0.0 : 1.0" : "1.0").append(";\n")
+                .append("  float d0 = ").append((f & 2) != 0 && t[3] != null ? lut(t[3], 3) : "1.0").append(";\n")
+                .append("  float d1 = ").append((f & 4) != 0 && t[4] != null ? lut(t[4], 4) : "1.0").append(";\n");
+        if ((f & 16) != 0 && t[0] != null) {
+            s.append("  float rr = ").append(lut(t[0], 0)).append(";\n")
+                    .append("  vec3 refl = vec3(rr, ").append(t[1] != null ? lut(t[1], 1) : "rr").append(", ")
+                    .append(t[2] != null ? lut(t[2], 2) : "rr").append(");\n");
+        } else {
+            s.append("  vec3 refl = vec3(1.0);\n");
+        }
+        s.append("  vec3 diffuseSum = ").append(vec3(m.diffuse, L.diffuse)).append(" * dotp + ")
+                .append(vec3(m.ambient, L.ambient)).append(" + ").append(vec3(m.emission)).append(";\n")
+                .append("  vec3 specularSum = (d0 * ").append(vec3(m.specular0, L.specular0))
+                .append(" + d1 * refl * ").append(vec3(m.specular1, L.specular1)).append(") * clampH;\n")
+                .append("  vec4 fragPrimary = vec4(clamp(diffuseSum, 0.0, 1.0), 1.0);\n")
+                .append("  vec4 fragSecondary = vec4(clamp(specularSum, 0.0, 1.0), 1.0);\n");
+        if (t[5] != null && m.fresnelSelector != 0) {
+            s.append("  float fres = clamp(").append(lut(t[5], 5)).append(", 0.0, 1.0);\n");
+            if ((m.fresnelSelector & 1) != 0) s.append("  fragPrimary.a = fres;\n");
+            if ((m.fresnelSelector & 2) != 0) s.append("  fragSecondary.a = fres;\n");
+        }
+    }
+
+    /** The fragment shader for one material, lit by the banner's own light when it has one. */
+    static String fragment(BannerModel.Material m, BannerModel.Light light) {
         StringBuilder s = new StringBuilder();
         s.append("precision mediump float;\n")
                 .append("uniform sampler2D uTex0;\n")
@@ -50,7 +127,9 @@ final class BannerShaders {
                 .append("uniform vec4 uDiffuse;\n")
                 .append("uniform vec4 uSpecular;\n")
                 .append("uniform vec3 uLightDir;\n")
+                .append("uniform sampler2D uLut;\n")
                 .append("varying vec3 vNormal;\n")
+                .append("varying vec3 vView;\n")
                 .append("varying vec4 vColor;\n")
                 .append("varying vec2 vUv0;\n")
                 .append("varying vec2 vUv1;\n")
@@ -80,8 +159,10 @@ final class BannerShaders {
                     .append("), dot(uUvV[").append(i).append("], c").append(i).append(")));\n");
         }
 
-        // Fragment lighting stand-in: one light from the viewer's upper left, plus ambient
-        if (m.fragmentLighting) {
+        if (m.fragmentLighting && light != null) {
+            realLighting(s, m, light);
+        } else if (m.fragmentLighting) {
+            // Stand-in for banners without a light: one from the viewer's upper left, plus ambient
             s.append("  float d = max(dot(n, normalize(uLightDir)), 0.0);\n")
                     .append("  vec3 h = normalize(normalize(uLightDir) + vec3(0.0, 0.0, 1.0));\n")
                     .append("  float sp = pow(max(dot(n, h), 0.0), 24.0);\n")

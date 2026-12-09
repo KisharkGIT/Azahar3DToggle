@@ -48,11 +48,11 @@ public class BannerShots {
     static BufferedImage grab(int w, int h) {
         ByteBuffer px = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder());
         NativeGl.readPixels(w, h, px);
-        BufferedImage img = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
+        BufferedImage img = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
         for (int y = 0; y < h; y++)
             for (int x = 0; x < w; x++) {
                 int i = (y * w + x) * 4;
-                img.setRGB(x, h - 1 - y, (px.get(i) & 0xFF) << 16 | (px.get(i + 1) & 0xFF) << 8 | (px.get(i + 2) & 0xFF));
+                img.setRGB(x, h - 1 - y, (px.get(i + 3) & 0xFF) << 24 | (px.get(i) & 0xFF) << 16 | (px.get(i + 1) & 0xFF) << 8 | (px.get(i + 2) & 0xFF));
             }
         return img;
     }

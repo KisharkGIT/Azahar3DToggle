@@ -34,11 +34,14 @@ final class BannerRenderer {
     static final float TAN_HALF_FOV = (float) Math.tan(Math.toRadians(15));
     static final float TOP_SCREEN_ASPECT = 400f / 240f;
 
+    private static final int GL_MIRRORED_REPEAT = 0x8370;
     private final BannerGl gl;
     private BannerModel model;
     private final List<DrawMesh> meshes = new ArrayList<>();
     private final Map<String, Program> programs = new HashMap<>();
     private final List<Integer> textures = new ArrayList<>();
+    /** Each lit material's lighting tables, 256 x 8 (row = reflection R/G/B, dist 0/1, Fresnel). */
+    private final Map<BannerModel.Material, Integer> lutTextures = new HashMap<>();
     private String lastError;
     /** Banners turn around their own origin (where the HOME Menu turns them). */
     private final float cx = 0, cy = 0, cz = 0;
@@ -54,7 +57,7 @@ final class BannerRenderer {
 
     private static final class Program {
         int id;
-        int mvp, normalMatrix, uvU, uvV, consts, bufferColor, emission, ambient, diffuse, specular, lightDir;
+        int mvp, mv, lut, normalMatrix, uvU, uvV, consts, bufferColor, emission, ambient, diffuse, specular, lightDir;
         int[] tex = new int[3];
     }
 
@@ -82,6 +85,9 @@ final class BannerRenderer {
         for (BannerModel.Mesh mesh : m.meshes) {
             Program p = program(mesh.material);
             if (p == null) continue;
+            if (BannerShaders.usesLuts(mesh.material, m.light) && !lutTextures.containsKey(mesh.material)) {
+                lutTextures.put(mesh.material, uploadLuts(mesh.material));
+            }
             DrawMesh d = new DrawMesh();
             d.mesh = mesh;
             d.program = p;
@@ -122,9 +128,32 @@ final class BannerRenderer {
         meshes.clear();
         for (int t : textures) if (t != 0) gl.deleteTexture(t);
         textures.clear();
+        for (int t : lutTextures.values()) if (t != 0) gl.deleteTexture(t);
+        lutTextures.clear();
         for (Program p : programs.values()) gl.deleteProgram(p.id);
         programs.clear();
         model = null;
+    }
+
+    private int uploadLuts(BannerModel.Material m) {
+        ByteBuffer bytes = ByteBuffer.allocateDirect(256 * 8 * 4).order(ByteOrder.nativeOrder());
+        for (int row = 0; row < 8; row++) {
+            BannerModel.Lut l = row < 6 ? m.luts[row] : null;
+            for (int i = 0; i < 256; i++) {
+                int v = l == null ? 255 : Math.max(0, Math.min(255, Math.round(l.table[i] * 255f)));
+                bytes.put((byte) v).put((byte) v).put((byte) v).put((byte) 255);
+            }
+        }
+        bytes.position(0);
+        int id = gl.genTexture();
+        gl.activeTexture(BannerGl.GL_TEXTURE0);
+        gl.bindTexture(BannerGl.GL_TEXTURE_2D, id);
+        gl.texImage2D(256, 8, bytes);
+        gl.texParameteri(BannerGl.GL_TEXTURE_2D, BannerGl.GL_TEXTURE_MIN_FILTER, BannerGl.GL_LINEAR);
+        gl.texParameteri(BannerGl.GL_TEXTURE_2D, BannerGl.GL_TEXTURE_MAG_FILTER, BannerGl.GL_LINEAR);
+        gl.texParameteri(BannerGl.GL_TEXTURE_2D, BannerGl.GL_TEXTURE_WRAP_S, BannerGl.GL_CLAMP_TO_EDGE);
+        gl.texParameteri(BannerGl.GL_TEXTURE_2D, BannerGl.GL_TEXTURE_WRAP_T, BannerGl.GL_CLAMP_TO_EDGE);
+        return id;
     }
 
     private int upload(BannerModel.Texture t) {
@@ -137,10 +166,9 @@ final class BannerRenderer {
         gl.activeTexture(BannerGl.GL_TEXTURE0);
         gl.bindTexture(BannerGl.GL_TEXTURE_2D, id);
         gl.texImage2D(t.width, t.height, bytes);
-        boolean pot = (t.width & (t.width - 1)) == 0 && (t.height & (t.height - 1)) == 0;
-        if (pot) gl.generateMipmap(BannerGl.GL_TEXTURE_2D);
-        gl.texParameteri(BannerGl.GL_TEXTURE_2D, BannerGl.GL_TEXTURE_MIN_FILTER,
-                pot ? BannerGl.GL_LINEAR_MIPMAP_LINEAR : BannerGl.GL_LINEAR);
+        // No mipmaps, like the HOME Menu: banner textures are atlases, and averaged-down levels
+        // blend neighbouring parts together (Mario's white gloves came out bronze from his shoes)
+        gl.texParameteri(BannerGl.GL_TEXTURE_2D, BannerGl.GL_TEXTURE_MIN_FILTER, BannerGl.GL_LINEAR);
         gl.texParameteri(BannerGl.GL_TEXTURE_2D, BannerGl.GL_TEXTURE_MAG_FILTER, BannerGl.GL_LINEAR);
         return id;
     }
@@ -156,7 +184,7 @@ final class BannerRenderer {
     }
 
     private Program program(BannerModel.Material m) {
-        String frag = BannerShaders.fragment(m);
+        String frag = BannerShaders.fragment(m, model == null ? null : model.light);
         Program cached = programs.get(frag);
         if (cached != null) return cached;
         int vs = shader(BannerGl.GL_VERTEX_SHADER, BannerShaders.VERTEX);
@@ -184,6 +212,8 @@ final class BannerRenderer {
         p.id = id;
         p.mvp = gl.getUniformLocation(id, "uMvp");
         p.normalMatrix = gl.getUniformLocation(id, "uNormalMatrix");
+        p.mv = gl.getUniformLocation(id, "uMv");
+        p.lut = gl.getUniformLocation(id, "uLut");
         p.uvU = gl.getUniformLocation(id, "uUvU");
         p.uvV = gl.getUniformLocation(id, "uUvV");
         p.consts = gl.getUniformLocation(id, "uConst");
@@ -313,6 +343,11 @@ final class BannerRenderer {
             gl.useProgram(p.id);
             gl.uniformMatrix4fv(p.mvp, mvp);
             gl.uniformMatrix3fv(p.normalMatrix, normalMatrix(mv));
+            gl.uniformMatrix4fv(p.mv, mv);
+            Integer lutTex = lutTextures.get(mat);
+            gl.activeTexture(BannerGl.GL_TEXTURE0 + 3);
+            gl.bindTexture(BannerGl.GL_TEXTURE_2D, lutTex == null ? 0 : lutTex);
+            gl.uniform1i(p.lut, 3);
             float[] uvU = new float[9], uvV = new float[9];
             for (int i = 0; i < 3; i++) {
                 float[] t = mat.uvMatrix[i];
@@ -337,10 +372,10 @@ final class BannerRenderer {
                 int tex = mat.texture[i] >= 0 && mat.texture[i] < textures.size() ? textures.get(mat.texture[i]) : 0;
                 gl.bindTexture(BannerGl.GL_TEXTURE_2D, tex);
                 if (tex != 0) {
-                    gl.texParameteri(BannerGl.GL_TEXTURE_2D, BannerGl.GL_TEXTURE_WRAP_S,
-                            mat.clampU[i] ? BannerGl.GL_CLAMP_TO_EDGE : BannerGl.GL_REPEAT);
-                    gl.texParameteri(BannerGl.GL_TEXTURE_2D, BannerGl.GL_TEXTURE_WRAP_T,
-                            mat.clampV[i] ? BannerGl.GL_CLAMP_TO_EDGE : BannerGl.GL_REPEAT);
+                    gl.texParameteri(BannerGl.GL_TEXTURE_2D, BannerGl.GL_TEXTURE_WRAP_S, mat.clampU[i]
+                            ? BannerGl.GL_CLAMP_TO_EDGE : mat.mirrorU[i] ? GL_MIRRORED_REPEAT : BannerGl.GL_REPEAT);
+                    gl.texParameteri(BannerGl.GL_TEXTURE_2D, BannerGl.GL_TEXTURE_WRAP_T, mat.clampV[i]
+                            ? BannerGl.GL_CLAMP_TO_EDGE : mat.mirrorV[i] ? GL_MIRRORED_REPEAT : BannerGl.GL_REPEAT);
                 }
                 gl.uniform1i(p.tex[i], i);
             }

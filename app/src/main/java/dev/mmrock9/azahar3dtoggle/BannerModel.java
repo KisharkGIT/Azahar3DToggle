@@ -18,6 +18,25 @@ final class BannerModel {
 
     // ---- what comes out ----------------------------------------------------------------------
 
+    /** A lighting lookup table as the 3DS uses it: 256 steps over the input. */
+    static final class Lut {
+        /** 0 N·H, 1 V·H, 2 N·V, 3 L·N, 4 spot, 5 cos phi. */
+        int input;
+        float scale = 1;
+        /** Input taken as |x| over 0..1; otherwise x over -1..1. */
+        boolean abs;
+        /** 256 values laid out over the input's range (linear, -1..1 when signed). */
+        float[] table;
+    }
+
+    /** The scene's directional light, from the banner itself. */
+    static final class Light {
+        float[] ambient, diffuse, specular0, specular1;
+        /** Points towards the light. */
+        float[] toLight;
+        boolean twoSided;
+    }
+
     static final class Texture {
         String name;
         int width;
@@ -51,10 +70,19 @@ final class BannerModel {
         float[][] uvMatrix = {{1, 0, 0, 0, 1, 0}, {1, 0, 0, 0, 1, 0}, {1, 0, 0, 0, 1, 0}};
         boolean[] clampU = new boolean[3];
         boolean[] clampV = new boolean[3];
+        /** Mirrored repeat (PICA wrap mode 3) per texture unit. */
+        boolean[] mirrorU = new boolean[3], mirrorV = new boolean[3];
         float[] emission = {0, 0, 0, 1};
         float[] ambient = {1, 1, 1, 1};
         float[] diffuse = {1, 1, 1, 1};
         float[] specular0 = {0, 0, 0, 1};
+        float[] specular1 = {0, 0, 0, 1};
+        /** Fragment lighting tables: reflection R, G, B, distribution 0, 1, Fresnel (null = off). */
+        final Lut[] luts = new Lut[6];
+        /** Bit 0 clamp highlights, bit 1 distribution 0, bit 2 distribution 1, bit 4 reflection. */
+        int lightingFlags;
+        /** 1: Fresnel into the primary colour's alpha, 2: the secondary's, 3: both. */
+        int fresnelSelector;
         float[][] constants = new float[6][];
         /** 0 none, 1 front, 2 back. */
         int cull = 2;
@@ -149,6 +177,8 @@ final class BannerModel {
     }
 
     final List<Bone> bones = new ArrayList<>();
+    /** The banner's own fragment light, or null (then the renderer uses a stand-in). */
+    Light light;
     final List<BoneAnimation> animation = new ArrayList<>();
     /** Length of the banner's own animation in frames (0 when it has none) and whether it loops. */
     float animationFrames;
@@ -333,6 +363,8 @@ final class BannerModel {
             List<int[]> models = dict(data + 8);
             List<int[]> textures = dict(data + 0x10);
             for (int[] t : textures) readTexture(t[1]);
+            for (int[] t : dict(data + 0x18)) readLutTable(t[1]);
+            for (int[] l : dict(data + 0x38)) if (out.light == null) readLight(l[1]);
             if (models.isEmpty()) throw new IOException("the banner has no model");
             // Only the first model is the banner (later ones would need their own skeletons)
             readModel(models.get(0)[1]);
@@ -433,6 +465,87 @@ final class BannerModel {
         }
 
         // -- textures --
+
+        final Map<String, float[]> lutTables = new HashMap<>();
+        final Map<String, Boolean> lutAbs = new HashMap<>();
+
+        void readLutTable(int t) {
+            if (t == 0 || !magic(b, t + 4, "LUTS")) return;
+            String table = str(rel(t + 0x0C));
+            for (int[] e : dict(t + 0x18)) {
+                int sp = e[1];
+                String name = str(rel(sp + 4));
+                boolean abs = u32(b, sp + 8) != 0;
+                int len = (int) u32(b, sp + 12);
+                int cmds = rel(sp + 16);
+                if (cmds == 0 || len <= 0 || cmds + len > b.length) continue;
+                float[] raw = new float[256];
+                int index = 0, i = 0, words = len / 4;
+                while (i + 1 < words) {
+                    long param = u32(b, cmds + i * 4);
+                    long header = u32(b, cmds + (i + 1) * 4);
+                    int reg = (int) (header & 0xFFFF);
+                    int extra = (int) ((header >> 20) & 0x7FF);
+                    if (i + 2 + extra > words) break;
+                    if (reg == 0x1C5) index = (int) (param & 0xFF);
+                    else if (reg >= 0x1C8 && reg <= 0x1CF) {
+                        if (index < 256) raw[index++] = (param & 0xFFF) / 4095f;
+                        for (int k = 0; k < extra && index < 256; k++)
+                            raw[index++] = (u32(b, cmds + (i + 2 + k) * 4) & 0xFFF) / 4095f;
+                    }
+                    i += 2 + extra;
+                    if ((i & 1) != 0) i++;
+                }
+                float[] lin = raw;
+                if (!abs) {
+                    // The 3DS keeps 0..1 in entries 0-127 and -1..0 in 128-255; lay it out -1..1
+                    lin = new float[256];
+                    for (int k = 0; k < 256; k++) lin[k] = raw[k < 128 ? k + 128 : k - 128];
+                }
+                lutTables.put(table + "/" + name, lin);
+                lutAbs.put(table + "/" + name, abs);
+            }
+        }
+
+        void readLight(int l) {
+            if (l == 0 || u32(b, l) != 0x400000A2L || u32(b, l + 0xB4) == 0) return;
+            if (u32(b, l + 0xB8) != 0) return; // directional only
+            float[] d = {f(l + 0x10C), f(l + 0x110), f(l + 0x114)};
+            float len = (float) Math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            if (!(len > 0.01f && len < 100)) return;
+            Light light = new Light();
+            light.ambient = new float[] {f(l + 0xBC), f(l + 0xC0), f(l + 0xC4)};
+            light.diffuse = new float[] {f(l + 0xCC), f(l + 0xD0), f(l + 0xD4)};
+            light.specular0 = new float[] {f(l + 0xDC), f(l + 0xE0), f(l + 0xE4)};
+            light.specular1 = new float[] {f(l + 0xEC), f(l + 0xF0), f(l + 0xF4)};
+            light.toLight = new float[] {-d[0] / len, -d[1] / len, -d[2] / len};
+            light.twoSided = (u32(b, l + 0x130) & 2) != 0;
+            out.light = light;
+        }
+
+        Lut readLut(int p) {
+            if (p == 0 || p + 12 > b.length) return null;
+            int input = (int) u32(b, p);
+            int scale = (int) u32(b, p + 4);
+            int ref = rel(p + 8);
+            if (ref == 0 || input > 5) return null;
+            String key = str(rel(ref + 4)) + "/" + str(rel(ref + 8)); // table name, then sampler
+            float[] table = lutTables.get(key);
+            if (table == null) return null;
+            Lut lut = new Lut();
+            lut.input = input;
+            switch (scale) {
+                case 1: lut.scale = 2; break;
+                case 2: lut.scale = 4; break;
+                case 3: lut.scale = 8; break;
+                case 6: lut.scale = 0.25f; break;
+                case 7: lut.scale = 0.5f; break;
+                default: lut.scale = 1;
+            }
+            lut.abs = lutAbs.get(key);
+            lut.table = table;
+            return lut;
+        }
 
         void readTexture(int t) {
             if (t == 0) return;
@@ -724,6 +837,7 @@ final class BannerModel {
             mat.ambient = rgba(mt + 0xD8);
             mat.diffuse = rgba(mt + 0xDC);
             mat.specular0 = rgba(mt + 0xE0);
+            mat.specular1 = rgba(mt + 0xE4);
             for (int i = 0; i < 6; i++) mat.constants[i] = rgba(mt + 0xE8 + i * 4);
 
             if (u32(b, mt + 0x104) != 0 || (flags & 0x20) != 0) {
@@ -781,13 +895,15 @@ final class BannerModel {
                 Integer idx = textureByName.get(texName);
                 if (idx == null) continue;
                 mat.texture[i] = idx;
-                // Wrap modes from the GPUREG_TEXUNITi_PARAM command (2 = repeat, 0/1 = clamp)
+                // Wrap modes from GPUREG_TEXUNITi_PARAM: 0 clamp to edge, 1 to border, 2 repeat, 3 mirror
                 Map<Integer, Long> texCmds = commands(tm + 0x10, 14);
                 for (int reg : new int[] {0x83, 0x93, 0x9B}) {
                     Long param = texCmds.get(reg);
                     if (param == null) continue;
                     mat.clampV[i] = ((param >> 8) & 3) < 2;
                     mat.clampU[i] = ((param >> 12) & 3) < 2;
+                    mat.mirrorV[i] = ((param >> 8) & 3) == 3;
+                    mat.mirrorU[i] = ((param >> 12) & 3) == 3;
                 }
             }
 
@@ -835,6 +951,10 @@ final class BannerModel {
 
         void readFragmentShader(Material mat, int fs) {
             mat.bufferColor = new float[] {f(fs), f(fs + 4), f(fs + 8), f(fs + 12)};
+            mat.lightingFlags = (int) u32(b, fs + 0x10);
+            mat.fresnelSelector = (int) u32(b, fs + 0x18) & 3;
+            int luts = rel(fs + 0x28);
+            if (luts != 0) for (int i = 0; i < 6; i++) mat.luts[i] = readLut(rel(luts + i * 4));
             TevStage[] stages = new TevStage[6];
             int[] regs = {0xC0, 0xC8, 0xD0, 0xD8, 0xF0, 0xF8};
             for (int i = 0; i < 6; i++) {
