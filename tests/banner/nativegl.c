@@ -35,7 +35,7 @@ extern void glTexParameteri(GLenum, GLenum, GLint); extern void glGenerateMipmap
 extern void glViewport(GLint, GLint, GLsizei, GLsizei); extern void glScissor(GLint, GLint, GLsizei, GLsizei);
 extern void glClearColor(GLfloat, GLfloat, GLfloat, GLfloat); extern void glClear(GLbitfield);
 extern void glEnable(GLenum); extern void glDisable(GLenum); extern void glDepthMask(GLboolean); extern void glDepthFunc(GLenum);
-extern void glBlendFuncSeparate(GLenum, GLenum, GLenum, GLenum); extern void glCullFace(GLenum); extern void glDrawArrays(GLenum, GLint, GLsizei);
+extern void glBlendFuncSeparate(GLenum, GLenum, GLenum, GLenum); extern void glPolygonOffset(GLfloat, GLfloat); extern void glCullFace(GLenum); extern void glDrawArrays(GLenum, GLint, GLsizei);
 extern void glReadPixels(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*); extern GLenum glGetError(void); extern void glFinish(void);
 
 #define F(name) JNICALL Java_dev_mmrock9_azahar3dtoggle_NativeGl_##name
@@ -109,5 +109,6 @@ JNIEXPORT void F(disable)(JNIEnv* env, jobject o, jint c) { glDisable(c); }
 JNIEXPORT void F(depthMask)(JNIEnv* env, jobject o, jboolean on) { glDepthMask(on); }
 JNIEXPORT void F(depthFunc)(JNIEnv* env, jobject o, jint f) { glDepthFunc(f); }
 JNIEXPORT void F(blendFuncSeparate)(JNIEnv* env, jobject o, jint a, jint b, jint c2, jint d) { glBlendFuncSeparate(a, b, c2, d); }
+JNIEXPORT void F(polygonOffset)(JNIEnv* env, jobject o, jfloat f, jfloat u) { glPolygonOffset(f, u); }
 JNIEXPORT void F(cullFace)(JNIEnv* env, jobject o, jint m) { glCullFace(m); }
 JNIEXPORT void F(drawArrays)(JNIEnv* env, jobject o, jint m, jint f, jint n) { glDrawArrays(m, f, n); }

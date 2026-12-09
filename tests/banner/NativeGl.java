@@ -55,5 +55,6 @@ public class NativeGl implements BannerGl {
     public native void depthFunc(int func);
     public native void blendFuncSeparate(int src, int dst, int srcAlpha, int dstAlpha);
     public native void cullFace(int mode);
+    public native void polygonOffset(float factor, float units);
     public native void drawArrays(int mode, int first, int count);
 }

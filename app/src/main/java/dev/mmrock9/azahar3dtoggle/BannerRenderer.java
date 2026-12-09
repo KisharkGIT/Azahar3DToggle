@@ -50,6 +50,11 @@ final class BannerRenderer {
         Program program;
         int[] buffers = new int[6]; // position, normal, colour, uv0, uv1, uv2 (0 = none)
         int count;
+        // Re-posed every frame for parts that bend with several bones
+        float[] skinnedPos;
+        float[] skinnedNormal;
+        FloatBuffer posBuffer;
+        FloatBuffer normalBuffer;
     }
 
     // ---- setting up ----------------------------------------------------------------------
@@ -73,6 +78,14 @@ final class BannerRenderer {
             d.buffers[1] = buffer(mesh.normal);
             d.buffers[2] = buffer(mesh.color);
             for (int i = 0; i < 3; i++) d.buffers[3 + i] = buffer(mesh.uv[i]);
+            if (mesh.skinBones != null && m.animationFrames > 0) {
+                d.skinnedPos = new float[mesh.position.length];
+                d.posBuffer = ByteBuffer.allocateDirect(mesh.position.length * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+                if (mesh.normal != null) {
+                    d.skinnedNormal = new float[mesh.normal.length];
+                    d.normalBuffer = ByteBuffer.allocateDirect(mesh.normal.length * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+                }
+            }
             meshes.add(d);
         }
         // Solid parts first, then see-through ones, each in the model's own order
@@ -100,9 +113,14 @@ final class BannerRenderer {
         float[] lo = {Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE};
         float[] hi = {-Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE};
         for (float[][] pose : poses) {
+            float[][] skinM = m.animationFrames > 0 ? m.skinMatrices(pose) : null;
             for (BannerModel.Mesh mesh : m.meshes) {
                 float[] w = mesh.bone >= 0 && mesh.bone < pose.length ? pose[mesh.bone] : null;
                 float[] p = mesh.position;
+                if (skinM != null && mesh.skinBones != null) {
+                    p = new float[mesh.position.length];
+                    BannerModel.skin(mesh, skinM, p, null);
+                }
                 for (int i = 0; i + 2 < p.length; i += 3) {
                     float[] v = w == null ? new float[] {p[i], p[i + 1], p[i + 2]}
                             : transform(w, new float[] {p[i], p[i + 1], p[i + 2]});
@@ -118,9 +136,14 @@ final class BannerRenderer {
         cz = (lo[2] + hi[2]) / 2;
         float rxz = 0, ry = 0;
         for (float[][] pose : poses) {
+            float[][] skinM = m.animationFrames > 0 ? m.skinMatrices(pose) : null;
             for (BannerModel.Mesh mesh : m.meshes) {
                 float[] w = mesh.bone >= 0 && mesh.bone < pose.length ? pose[mesh.bone] : null;
                 float[] p = mesh.position;
+                if (skinM != null && mesh.skinBones != null) {
+                    p = new float[mesh.position.length];
+                    BannerModel.skin(mesh, skinM, p, null);
+                }
                 for (int i = 0; i + 2 < p.length; i += 3) {
                     float[] v = w == null ? new float[] {p[i], p[i + 1], p[i + 2]}
                             : transform(w, new float[] {p[i], p[i + 1], p[i + 2]});
@@ -257,12 +280,31 @@ final class BannerRenderer {
             angle = (float) ((seconds % TURN_SECONDS) / TURN_SECONDS * Math.PI * 2);
             pose = model.pose(0);
         }
+        // Parts that bend with several bones: re-pose and re-upload once per frame
+        if (model.animationFrames > 0) {
+            float[][] skinM = null;
+            for (DrawMesh d : meshes) {
+                if (d.skinnedPos == null) continue;
+                if (skinM == null) skinM = model.skinMatrices(pose);
+                BannerModel.skin(d.mesh, skinM, d.skinnedPos, d.skinnedNormal);
+                d.posBuffer.position(0);
+                d.posBuffer.put(d.skinnedPos).position(0);
+                gl.bindBuffer(BannerGl.GL_ARRAY_BUFFER, d.buffers[0]);
+                gl.bufferData(BannerGl.GL_ARRAY_BUFFER, d.posBuffer);
+                if (d.skinnedNormal != null && d.buffers[1] != 0) {
+                    d.normalBuffer.position(0);
+                    d.normalBuffer.put(d.skinnedNormal).position(0);
+                    gl.bindBuffer(BannerGl.GL_ARRAY_BUFFER, d.buffers[1]);
+                    gl.bufferData(BannerGl.GL_ARRAY_BUFFER, d.normalBuffer);
+                }
+            }
+        }
         if (!stereo) {
             drawEye(0, 0, width, height, angle, pose, 0);
             return;
         }
         int half = width / 2;
-        float eye = 0.18f * Math.max(0f, Math.min(1f, depth));
+        float eye = 0.18f * Math.max(0f, Math.min(2.55f, depth));
         gl.enable(BannerGl.GL_SCISSOR_TEST);
         gl.scissor(0, 0, half, height);
         drawEye(0, 0, half, height, angle, pose, -eye);
@@ -354,6 +396,13 @@ final class BannerRenderer {
                 gl.cullFace(mat.cull == 1 ? BannerGl.GL_FRONT : BannerGl.GL_BACK);
             }
             if (mat.depthTest) gl.enable(BannerGl.GL_DEPTH_TEST); else gl.disable(BannerGl.GL_DEPTH_TEST);
+            if (mat.polygonOffset != 0) {
+                gl.enable(BannerGl.GL_POLYGON_OFFSET_FILL);
+                float u = mat.polygonOffset;
+                gl.polygonOffset(Math.signum(u), u * 2);
+            } else {
+                gl.disable(BannerGl.GL_POLYGON_OFFSET_FILL);
+            }
             gl.depthMask(mat.depthWrite);
             if (mat.blend) {
                 gl.enable(BannerGl.GL_BLEND);
@@ -373,6 +422,7 @@ final class BannerRenderer {
         gl.bindBuffer(BannerGl.GL_ARRAY_BUFFER, 0);
         gl.disable(BannerGl.GL_BLEND);
         gl.disable(BannerGl.GL_CULL_FACE);
+        gl.disable(BannerGl.GL_POLYGON_OFFSET_FILL);
         gl.depthMask(true);
     }
 

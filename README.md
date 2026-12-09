@@ -87,14 +87,17 @@ user folder, so settings and saves are the same.
 
 ## Notes
 
+- **From iiSU / other frontends:** add this app as a 3DS emulator; `.PlayInGlassesActivity` takes the
+  game file (ACTION_VIEW, like Azahar) and starts it in glasses mode.
+- **Notices when Azahar closes:** with Android's Usage access turned on for the app, closing Azahar
+  yourself takes the app back to your games.
+- **In the glasses while browsing (glasses mode):** the selected game's 3D banner (at its depth) or the
+  game list; switch with the lower screen's button or X.
 - **3D banners:** the app reads each game's HOME Menu banner model straight from the game file
   (LZ11-packed CGFX: meshes, bones, textures incl. ETC1, texture combiners, the banner's own
   animation) and draws it with OpenGL ES. In glasses mode the glasses show the selected game's banner
   while you browse (side by side when they're in 3D mode), the Thor's lower screen shows it too, and
   the game menu has "View 3D banner" with what was found. Encrypted games fall back to the icon.
-- **Swap Screens button:** Settings > Glasses > Swap Screens button. With one set, glasses games run
-  in the glasses (the Thor's lower screen is Azahar's second screen, touch still works), and the
-  button trades the glasses and the lower screen mid-game, in 3D too. 2D gets your own hotkey back.
 - **Per-game menu:** hold a game (or press Y) for its own depth, layout and sound, and
   "Add to home screen", a shortcut that starts the game straight in glasses mode.
 - **Save backups:** Settings > Save backups zips every game save into `<Azahar folder>/backups`,

@@ -97,12 +97,19 @@ public class MainActivity extends Activity {
     private static final String KEY_GLASSES_PROMPTS = "glasses_prompts";
     private static final String KEY_PREVIEW = "lower_preview";
     private static final String KEY_GLASSES_BANNER = "glasses_banner";
+    private static final String KEY_LAUNCH_TIME = "glasses_launch_time";
+    private static final String KEY_GAME_PACKAGE = "glasses_game_package";
+    /** What the glasses show while you browse in glasses mode: 0 the 3D banner, 1 the game list. */
+    private static final String KEY_GLASSES_VIEW = "glasses_view";
+    private static final String KEY_SHORTCUT_ICONS = "shortcut_icon_style";
     /** Master switch for the turning HOME Menu models (off: icons only). */
     private static final String KEY_BANNERS_3D = "banners_3d";
     static final String ACTION_PLAY_GLASSES = "dev.mmrock9.azahar3dtoggle.PLAY_GLASSES";
     static final String EXTRA_URI = "game_uri";
     static final String EXTRA_NAME = "game_name";
     static final String EXTRA_PID = "game_pid";
+    /** The game file's name, when a frontend (iiSU) sends the file. */
+    static final String EXTRA_FILE = "game_file";
     private static final String PAGE_BACKUPS = "Save backups";
     private static final String[] PRESET_NAMES = {"Performance", "Balanced", "Quality"};
     private static final int[][] PRESET_RES = {{2, 3}, {3, 4}, {4, 5}}; // {glasses, Thor 2D}
@@ -139,9 +146,9 @@ public class MainActivity extends Activity {
     private static final String KEY_GAME_ON_LOWER = "game_on_lower_screen";
     /** Set with KEY_GAME_ON_LOWER when the glasses game runs on the glasses (swap button set). */
     private static final String KEY_GAME_ON_GLASSES = "game_on_glasses";
+    /** Left from version 2.9's Swap Screens button: cleared, and the user's own hotkey restored. */
     private static final String KEY_SWAP_KEY = "swap_hotkey";
     private static final String KEY_ORIG_SWAP = "original_swap_hotkey";
-    private static final String KEY_GLASSES_SWAP_HINT = "glasses_swap_hint_shown";
     private static final int DEFAULT_RES_3D = 3;
     private static final int DEFAULT_RES_2D = 4;
     private static final int MAX_RES_CHOICE = 6;
@@ -265,6 +272,7 @@ public class MainActivity extends Activity {
             buildUi();
         }
         lastGlassesPresent = screenState().glasses != null;
+        undoSwapButton();
         watchGlasses();
         handlePlayIntent(getIntent());
     }
@@ -302,6 +310,7 @@ public class MainActivity extends Activity {
         if (System.currentTimeMillis() - lastScan > RESCAN_INTERVAL_MS) rescan();
         startPulse();
         resumed = true;
+        checkGameStillOpen();
         updatePreview();
     }
 
@@ -309,6 +318,7 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         resumed = false;
+        ui.removeCallbacks(watchGame);
         dismissPreview();
         stopPulse();
         stopSound();
@@ -377,6 +387,11 @@ public class MainActivity extends Activity {
         if (keyCode == KeyEvent.KEYCODE_BUTTON_Y && !showingSettings && !showingSetup
                 && games != null && selectedPos >= 0 && selectedPos < games.size() && grid != null) {
             openGameMenu(games.get(selectedPos));
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_BUTTON_X && !showingSettings && !showingSetup && grid != null
+                && showcase != null) {
+            toggleGlassesView();
             return true;
         }
         if (keyCode == KeyEvent.KEYCODE_BUTTON_START || keyCode == KeyEvent.KEYCODE_MENU) {
@@ -848,21 +863,6 @@ public class MainActivity extends Activity {
         addRow(root, refresh);
         addRow(root, toggleButton("Give the controls back to the game after moving the slider",
                 KEY_RETURN_CONTROLS, true));
-
-        root.addView(section("Swap Screens button"), matchWrap());
-        int swapKey = prefs.getInt(KEY_SWAP_KEY, -1);
-        TextView swap = smallButton(swapKey > 0
-                ? "Swap Screens button (glasses only): " + keyName(swapKey)
-                  + "\nPress " + keyName(swapKey) + " in the game to swap the glasses and the lower screen"
-                : "Swap Screens button (glasses only): not set\nPick a button to see the touch screen in the glasses mid-game");
-        swap.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { swapKeyMenu(); }
-        });
-        addRow(root, swap);
-        root.addView(setupText("With a swap button, glasses games run in the glasses themselves and the Thor's "
-                + "lower screen becomes Azahar's second screen (touch still works there). That's what lets "
-                + "Swap Screens trade them, in 3D too. Azahar's own pause menu then opens in the glasses. "
-                + "Without one, games run on the lower screen like before."), matchWrap());
     }
 
     private void buildPerformancePage(LinearLayout root) {
@@ -922,7 +922,25 @@ public class MainActivity extends Activity {
         addRow(root, fpsButton);
     }
 
+    private void buildLaunchingSection(LinearLayout root) {
+        root.addView(section("Starting games"), matchWrap());
+        boolean watching = AzaharWatch.hasAccess(this);
+        TextView usage = smallButton(watching
+                ? "Notices when you close Azahar yourself: on (Usage access)"
+                : "Notice when you close Azahar yourself: off. Tap to turn on Usage access");
+        usage.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openUsageAccess(); }
+        });
+        addRow(root, usage);
+        root.addView(setupText("From iiSU (or another frontend): add this app as an emulator for 3DS games. "
+                + "It opens the game straight into glasses mode, while iiSU's normal Azahar entry stays 2D.\n"
+                + "  •  Package: " + getPackageName() + "\n"
+                + "  •  Activity: " + getPackageName() + "/.PlayInGlassesActivity\n"
+                + "  •  Action: android.intent.action.VIEW, with the game file as the data (like Azahar)"), matchWrap());
+    }
+
     private void buildGamesPage(LinearLayout root) {
+        buildLaunchingSection(root);
         root.addView(section("Games folders"), matchWrap());
         for (final Uri folder : gameFolders()) {
             TextView row = smallButton(prettyFolder(folder) + "   (remove)");
@@ -1008,8 +1026,16 @@ public class MainActivity extends Activity {
                 + "(off: just its icon)", KEY_BANNERS_3D, true));
         addRow(root, toggleButton("Show the selected game on the Thor's lower screen", KEY_PREVIEW, true));
         if (prefs.getBoolean(KEY_BANNERS_3D, true)) {
-            addRow(root, toggleButton("In glasses mode, also show the 3D banner in the glasses",
-                    KEY_GLASSES_BANNER, true));
+            TextView view = smallButton("In the glasses while you browse (glasses mode): "
+                    + (glassesView() == 0 ? "the 3D banner" : "the game list")
+                    + "\nTap to switch. Also on the lower screen's button, or X");
+            view.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    prefs.edit().putInt(KEY_GLASSES_VIEW, glassesView() == 0 ? 1 : 0).apply();
+                    refreshButtons();
+                }
+            });
+            addRow(root, view);
         }
         root.addView(setupText("Any game's banner can still be opened from its menu (hold it, or press Y): "
                 + "View 3D banner."), matchWrap());
@@ -1156,25 +1182,23 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** The game's icon on a rounded tile, with a small glasses badge. */
+    /** The game's icon with a "3D" badge in the bottom right, so it stands out from normal ones. */
     private Bitmap shortcutIcon(GameLibrary.Game g) {
         int size = 192;
         Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(out);
-        int[] col = gameColors(g);
-        Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
-        bg.setColor(CARD);
-        c.drawRoundRect(new RectF(0, 0, size, size), 40, 40, bg);
+        RectF whole = new RectF(6, 6, size - 6, size - 6);
+        Path clip = new Path();
+        clip.addRoundRect(whole, 34, 34, Path.Direction.CW);
         Bitmap icon = icon(g);
-        RectF inner = new RectF(20, 20, size - 20, size - 20);
+        c.save();
+        c.clipPath(clip);
         if (icon != null) {
-            Path clip = new Path();
-            clip.addRoundRect(inner, 22, 22, Path.Direction.CW);
-            c.save();
-            c.clipPath(clip);
-            c.drawBitmap(icon, null, inner, new Paint(Paint.FILTER_BITMAP_FLAG));
-            c.restore();
+            c.drawBitmap(icon, null, whole, new Paint(Paint.FILTER_BITMAP_FLAG));
         } else {
+            Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
+            bg.setColor(CARD);
+            c.drawRect(whole, bg);
             Paint t = new Paint(Paint.ANTI_ALIAS_FLAG);
             t.setColor(TEXT);
             t.setTextSize(90);
@@ -1182,11 +1206,78 @@ public class MainActivity extends Activity {
             t.setFakeBoldText(true);
             c.drawText(g.name.isEmpty() ? "?" : g.name.substring(0, 1).toUpperCase(), size / 2f, size / 2f + 32, t);
         }
-        Paint badge = new Paint(Paint.ANTI_ALIAS_FLAG);
-        badge.setColor(col[0]);
-        c.drawCircle(size - 46, size - 46, 40, badge);
-        GlassesIcon.paint(this, c, size - 80, size - 70, 68, 48, Palette.textOn(col[0]));
+        c.restore();
+        // "3D" badge: dark outline, accent fill, white bold text
+        RectF badge = new RectF(size - 100, size - 70, size - 4, size - 4);
+        Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
+        edge.setColor(0xE0101018);
+        c.drawRoundRect(badge, 18, 18, edge);
+        RectF fill = new RectF(badge.left + 5, badge.top + 5, badge.right - 5, badge.bottom - 5);
+        Paint accent = new Paint(Paint.ANTI_ALIAS_FLAG);
+        accent.setColor(ACCENT_3D);
+        c.drawRoundRect(fill, 14, 14, accent);
+        Paint label = new Paint(Paint.ANTI_ALIAS_FLAG);
+        label.setColor(Palette.textOn(ACCENT_3D));
+        label.setTextSize(44);
+        label.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        label.setTextAlign(Paint.Align.CENTER);
+        Paint.FontMetrics fm = label.getFontMetrics();
+        c.drawText("3D", fill.centerX(), fill.centerY() - (fm.ascent + fm.descent) / 2, label);
         return out;
+    }
+
+    /** Gives shortcuts made by older versions the current icon (once). */
+    private void refreshPinnedShortcuts() {
+        if (prefs.getInt(KEY_SHORTCUT_ICONS, 0) >= 2 || games == null || games.isEmpty()) return;
+        prefs.edit().putInt(KEY_SHORTCUT_ICONS, 2).apply();
+        try {
+            android.content.pm.ShortcutManager sm = getSystemService(android.content.pm.ShortcutManager.class);
+            if (sm == null) return;
+            List<android.content.pm.ShortcutInfo> updates = new ArrayList<>();
+            for (android.content.pm.ShortcutInfo info : sm.getPinnedShortcuts()) {
+                Intent in = info.getIntent();
+                String uri = in == null ? null : in.getStringExtra(EXTRA_URI);
+                if (uri == null) continue;
+                for (GameLibrary.Game g : games) {
+                    if (!g.uri.equals(uri)) continue;
+                    updates.add(new android.content.pm.ShortcutInfo.Builder(this, info.getId())
+                            .setIcon(android.graphics.drawable.Icon.createWithBitmap(shortcutIcon(g)))
+                            .build());
+                    break;
+                }
+            }
+            if (!updates.isEmpty()) sm.updateShortcuts(updates);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Checks again every few seconds while the "now playing" page is up. */
+    private final Runnable watchGame = new Runnable() {
+        @Override public void run() { checkGameStillOpen(); }
+    };
+
+    /**
+     * If Azahar's game screen was closed (Usage access tells us), stop acting like the game is
+     * running: back to the games.
+     */
+    private void checkGameStillOpen() {
+        ui.removeCallbacks(watchGame);
+        if (!prefs.contains(KEY_NOW_PLAYING) && !prefs.getBoolean(KEY_GAME_ON_LOWER, false)) return;
+        long since = prefs.getLong(KEY_LAUNCH_TIME, 0);
+        if (since > 0 && System.currentTimeMillis() - since > 8000) {
+            Boolean open = AzaharWatch.gameOpen(this, prefs.getString(KEY_GAME_PACKAGE, null), since);
+            if (Boolean.FALSE.equals(open)) {
+                boolean wasShowing = nowPlayingGame() != null;
+                prefs.edit().remove(KEY_NOW_PLAYING).putBoolean(KEY_GAME_ON_LOWER, false)
+                        .putBoolean(KEY_GAME_ON_GLASSES, false).apply();
+                if (wasShowing) {
+                    buildUi();
+                    status("Azahar was closed, so you're back at your games.", SUBTEXT);
+                }
+                return;
+            }
+        }
+        if (resumed && nowPlayingGame() != null) ui.postDelayed(watchGame, 3000);
     }
 
     /** A home-screen shortcut was tapped: start that game in glasses mode. */
@@ -1194,6 +1285,7 @@ public class MainActivity extends Activity {
         if (intent == null || !ACTION_PLAY_GLASSES.equals(intent.getAction())) return;
         final String uri = intent.getStringExtra(EXTRA_URI);
         String name = intent.getStringExtra(EXTRA_NAME);
+        String file = intent.getStringExtra(EXTRA_FILE);
         long pid = intent.getLongExtra(EXTRA_PID, 0);
         intent.setAction(Intent.ACTION_MAIN); // don't start it again if the screen is rebuilt
         if (uri == null) return;
@@ -1202,12 +1294,18 @@ public class MainActivity extends Activity {
             for (GameLibrary.Game g : games) {
                 if (g.uri.equals(uri) || (pid != 0 && g.programId == pid)) found = g;
             }
+            // From a frontend: the same file in this app's library opens with the access it keeps
+            if (found == null && file != null) {
+                for (GameLibrary.Game g : games) {
+                    if (file.equalsIgnoreCase(g.fileName)) found = g;
+                }
+            }
         }
         if (found == null) {
             found = new GameLibrary.Game();
             found.uri = uri;
             found.name = name == null ? "your game" : name;
-            found.fileName = found.name;
+            found.fileName = file != null ? file : found.name;
             found.programId = pid;
         }
         if (showingSetup) return;
@@ -1282,6 +1380,7 @@ public class MainActivity extends Activity {
     }
 
     private void dismissShowcase() {
+        stopMirror();
         if (showcase != null) {
             try {
                 showcase.dismiss();
@@ -1337,6 +1436,10 @@ public class MainActivity extends Activity {
         }
         GameLibrary.Game g = games.get(selectedPos);
         boolean glasses = cachedMode != AzaharConfig.Mode.MODE_2D;
+        if (showcase == null) preview.setGlassesLabel(null);
+        else preview.setGlassesLabel(glassesView() == 0
+                ? "Glasses: 3D banner  ·  tap for the game list (X)"
+                : "Glasses: game list  ·  tap for the 3D banner (X)");
         preview.bind(g, icon(g), gameColors(g), glasses
                 ? "Starts with the glasses" + (prefs.getInt(KEY_STEREO, 1) == 1 ? " in 3D" : "")
                 : "Starts in 2D on the Thor");
@@ -1358,10 +1461,9 @@ public class MainActivity extends Activity {
      * turning, in 3D when they're in 3D mode.
      */
     private void updateShowcase() {
-        boolean want = resumed && prefs.getBoolean(KEY_BANNERS_3D, true)
-                && prefs.getBoolean(KEY_GLASSES_BANNER, true) && !showingSettings && !showingSetup
-                && grid != null && games != null && selectedPos >= 0 && selectedPos < games.size()
-                && cachedMode == AzaharConfig.Mode.MODE_3D;
+        // In glasses mode the glasses always get something sensible while you're in this app: the
+        // banner, or this screen copied (Android's own mirroring splits it in their 3D mode)
+        boolean want = resumed && cachedMode == AzaharConfig.Mode.MODE_3D && nowPlayingGame() == null;
         Display glasses = want ? screenState().glasses : null;
         if (glasses == null) {
             dismissShowcase();
@@ -1379,8 +1481,119 @@ public class MainActivity extends Activity {
         }
         Display.Mode m = glasses.getMode();
         boolean sbs = Screens.isSideBySide3D(m.getPhysicalWidth(), m.getPhysicalHeight());
-        GameLibrary.Game g = games.get(selectedPos);
-        showcase.bind(g, icon(g), sbs, prefs.getInt(KEY_DEPTH, DEFAULT_DEPTH) / 100f);
+        showcase.setStereo(sbs);
+        boolean banner = grid != null && games != null && selectedPos >= 0 && selectedPos < games.size()
+                && glassesView() == 0;
+        if (banner) {
+            GameLibrary.Game g = games.get(selectedPos);
+            showcase.bind(g, icon(g), sbs, effectiveDepth(g) / 100f);
+            stopMirror();
+        } else {
+            showcase.showMirror();
+            startMirror();
+        }
+        if (preview != null) preview.setGlassesLabel(glassesView() == 0
+                ? "Glasses: 3D banner  ·  tap for the game list (X)"
+                : "Glasses: game list  ·  tap for the 3D banner (X)");
+    }
+
+    /** The depth a game starts with: its own, or the default. */
+    private int effectiveDepth(GameLibrary.Game g) {
+        GameProfiles.Profile p = GameProfiles.get(this, g);
+        return p.depth != null ? p.depth : prefs.getInt(KEY_DEPTH, DEFAULT_DEPTH);
+    }
+
+    private int glassesView() {
+        if (!prefs.getBoolean(KEY_BANNERS_3D, true)) return 1;
+        return prefs.getInt(KEY_GLASSES_VIEW, prefs.getBoolean(KEY_GLASSES_BANNER, true) ? 0 : 1);
+    }
+
+    /** Lower screen button / X: the glasses swap between the 3D banner and the game list. */
+    private void toggleGlassesView() {
+        if (!prefs.getBoolean(KEY_BANNERS_3D, true)) {
+            status("3D banners are off (Settings > Screens), so the glasses show the game list.", SUBTEXT);
+            return;
+        }
+        prefs.edit().putInt(KEY_GLASSES_VIEW, glassesView() == 0 ? 1 : 0).apply();
+        blip(UiSounds.MOVE);
+        updatePreview();
+    }
+
+    // ---- the game list in the glasses: a live copy of this screen, once per eye in 3D ------
+
+    private final Bitmap[] mirrorFrames = new Bitmap[2];
+    private int mirrorNext;
+
+    private final Runnable mirrorTick = new Runnable() {
+        @Override public void run() {
+            if (showcase == null || !showcase.mirroring() || !resumed) return;
+            View decor = getWindow().getDecorView();
+            int w = decor.getWidth(), h = decor.getHeight();
+            if (w <= 0 || h <= 0) {
+                ui.postDelayed(this, 200);
+                return;
+            }
+            int bw = Math.max(1, w * 2 / 3), bh = Math.max(1, h * 2 / 3);
+            Bitmap b = mirrorFrames[mirrorNext];
+            if (b == null || b.getWidth() != bw || b.getHeight() != bh) {
+                b = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+                mirrorFrames[mirrorNext] = b;
+            }
+            final Bitmap target = b;
+            try {
+                android.view.PixelCopy.request(getWindow(), target, new android.view.PixelCopy.OnPixelCopyFinishedListener() {
+                    @Override public void onPixelCopyFinished(int result) {
+                        if (result == android.view.PixelCopy.SUCCESS && showcase != null) {
+                            showcase.setMirrorFrame(target);
+                            mirrorNext ^= 1;
+                        }
+                        ui.postDelayed(mirrorTick, 33);
+                    }
+                }, ui);
+            } catch (Exception e) {
+                ui.postDelayed(this, 500);
+            }
+        }
+    };
+
+    private void startMirror() {
+        ui.removeCallbacks(mirrorTick);
+        ui.post(mirrorTick);
+    }
+
+    private void stopMirror() {
+        ui.removeCallbacks(mirrorTick);
+    }
+
+    /** Draws the latest copy of the main screen, side by side when the glasses are in 3D. */
+    static final class MirrorView extends View {
+        private Bitmap frame;
+        boolean stereo;
+        private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+        private final RectF dst = new RectF();
+
+        MirrorView(Context c) {
+            super(c);
+        }
+
+        void setFrame(Bitmap b) {
+            frame = b;
+            invalidate();
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            c.drawColor(0xFF000000);
+            if (frame == null) return;
+            int eyes = stereo ? 2 : 1;
+            float ew = getWidth() / (float) eyes, h = getHeight();
+            float scale = Math.min(ew / frame.getWidth(), h / frame.getHeight());
+            float fw = frame.getWidth() * scale, fh = frame.getHeight() * scale;
+            for (int e = 0; e < eyes; e++) {
+                float x = e * ew + (ew - fw) / 2, y = (h - fh) / 2;
+                dst.set(x, y, x + fw, y + fh);
+                c.drawBitmap(frame, null, dst, paint);
+            }
+        }
     }
 
     private static float[] rgbaOf(int argb, float alpha) {
@@ -1392,6 +1605,9 @@ public class MainActivity extends Activity {
         private final FrameLayout root;
         private final BannerView banner;
         private final LinearLayout fallback;
+        private final MirrorView mirror;
+        private boolean mirroring;
+        private float depth = 1f;
         private String shownUri;
         private BannerModel shownModel;
         private boolean stereo;
@@ -1411,17 +1627,55 @@ public class MainActivity extends Activity {
             fallback.setOrientation(LinearLayout.HORIZONTAL);
             root.addView(fallback, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            mirror = new MirrorView(c);
+            mirror.setVisibility(View.GONE);
+            root.addView(mirror, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             setContentView(root);
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                     | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         }
 
-        void bind(GameLibrary.Game g, Bitmap ic, boolean sideBySide, float depth) {
-            boolean changed = game == null || !game.uri.equals(g.uri) || stereo != sideBySide;
+        boolean mirroring() {
+            return mirroring;
+        }
+
+        void setStereo(boolean sideBySide) {
+            mirror.stereo = sideBySide;
+            mirror.invalidate();
+        }
+
+        /** Shows the game list (a copy of the main screen) instead of the banner. */
+        void showMirror() {
+            if (mirroring) return;
+            mirroring = true;
+            banner.setVisibility(View.GONE);
+            fallback.setVisibility(View.GONE);
+            mirror.setVisibility(View.VISIBLE);
+        }
+
+        void setMirrorFrame(Bitmap b) {
+            if (mirroring) mirror.setFrame(b);
+        }
+
+        void setDepth(float d) {
+            depth = d;
+            banner.setStereo(stereo, d);
+        }
+
+        void bind(GameLibrary.Game g, Bitmap ic, boolean sideBySide, float depthNow) {
+            boolean wasMirroring = mirroring;
+            if (mirroring) {
+                mirroring = false;
+                mirror.setVisibility(View.GONE);
+                shownUri = null;
+            }
+            boolean changed = wasMirroring || game == null || !game.uri.equals(g.uri) || stereo != sideBySide;
             game = g;
             icon = ic;
             stereo = sideBySide;
-            banner.setStereo(sideBySide, depth);
+            depth = depthNow;
+            banner.setStereo(sideBySide, depthNow);
             if (!g.uri.equals(shownUri)) {
                 // Until its banner is read: the icon (once per eye in 3D)
                 shownUri = null;
@@ -1455,7 +1709,7 @@ public class MainActivity extends Activity {
 
         /** The banner for uri arrived (null: the game has none we can read; keep the icon). */
         void showModel(String uri, BannerModel m) {
-            if (game == null || !game.uri.equals(uri)) return;
+            if (mirroring || game == null || !game.uri.equals(uri)) return;
             shownUri = uri;
             if (m == null) {
                 banner.setVisibility(View.GONE);
@@ -1473,6 +1727,7 @@ public class MainActivity extends Activity {
 
     /** Shown on the lower screen while you browse: the selected game, big. Tap it to start. */
     final class LowerPreview extends android.app.Presentation {
+        private final TextView glassesToggle;
         private final GameTile tile;
         private final BannerView banner;
         private BannerModel shownModel;
@@ -1488,7 +1743,22 @@ public class MainActivity extends Activity {
             root = new LinearLayout(c);
             root.setOrientation(LinearLayout.VERTICAL);
             root.setGravity(Gravity.CENTER);
-            root.setPadding(dp(24), dp(24), dp(24), dp(24));
+            root.setPadding(dp(24), dp(16), dp(24), dp(24));
+            glassesToggle = new TextView(c);
+            glassesToggle.setTextSize(15);
+            glassesToggle.setTextColor(TEXT);
+            glassesToggle.setTypeface(Typeface.DEFAULT_BOLD);
+            glassesToggle.setGravity(Gravity.CENTER);
+            glassesToggle.setPadding(dp(18), dp(12), dp(18), dp(12));
+            glassesToggle.setBackground(shape(CARD, BORDER, 1));
+            glassesToggle.setVisibility(View.GONE);
+            glassesToggle.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { toggleGlassesView(); }
+            });
+            LinearLayout.LayoutParams gl = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            gl.setMargins(0, 0, 0, dp(10));
+            root.addView(glassesToggle, gl);
             // The game's 3D banner when it can be read, its icon until then
             FrameLayout stage = new FrameLayout(c);
             tile = new GameTile(c);
@@ -1566,6 +1836,12 @@ public class MainActivity extends Activity {
             tile.setVisibility(View.VISIBLE);
         }
 
+        /** The glasses' banner / game list button (null hides it). */
+        void setGlassesLabel(String label) {
+            glassesToggle.setVisibility(label == null ? View.GONE : View.VISIBLE);
+            if (label != null) glassesToggle.setText(label);
+        }
+
         void showModel(String forUri, BannerModel m) {
             if (!forUri.equals(uri)) return;
             if (m == null) {
@@ -1579,6 +1855,65 @@ public class MainActivity extends Activity {
             tile.setVisibility(View.GONE);
             banner.setVisibility(View.VISIBLE);
         }
+    }
+
+    /**
+     * Copies the game's banner (just the HOME Menu model and jingle, as stored in the game) to
+     * <Azahar folder>/banners, then offers to share it.
+     */
+    private void saveBannerFile(final GameLibrary.Game g, final TextView info) {
+        if (!hasFolderAccess()) {
+            info.setText("Choose your Azahar folder first (Settings > Games and folders).");
+            return;
+        }
+        final Uri tree = treeUri();
+        final ContentResolver cr = getContentResolver();
+        info.setText("Saving…");
+        new Thread(new Runnable() {
+            @Override public void run() {
+                String msg;
+                Uri saved = null;
+                try {
+                    byte[] banner = BannerCache.readRaw(getApplicationContext(), g);
+                    String rootId = android.provider.DocumentsContract.getTreeDocumentId(tree);
+                    SafFiles.Doc dir = SafFiles.child(cr, tree, rootId, "banners");
+                    Uri dirUri = dir != null
+                            ? android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, dir.id)
+                            : android.provider.DocumentsContract.createDocument(cr,
+                                    android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, rootId),
+                                    android.provider.DocumentsContract.Document.MIME_TYPE_DIR, "banners");
+                    if (dirUri == null) throw new java.io.IOException("couldn't make the banners folder");
+                    String name = g.name.replaceAll("[^A-Za-z0-9 ._-]", "").trim();
+                    if (name.isEmpty()) name = "banner";
+                    saved = android.provider.DocumentsContract.createDocument(cr, dirUri,
+                            "application/octet-stream", name + ".bnr");
+                    if (saved == null) throw new java.io.IOException("couldn't create the file");
+                    try (java.io.OutputStream out = cr.openOutputStream(saved, "w")) {
+                        out.write(banner);
+                    }
+                    msg = "Saved " + name + ".bnr (" + Math.max(1, banner.length / 1024) + " KB) to "
+                            + prettyFolder(tree) + "/banners. Share it to send it.";
+                } catch (Exception e) {
+                    msg = "Couldn't save the banner: " + e.getMessage();
+                }
+                final String m = msg;
+                final Uri file = saved;
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        info.setText(m);
+                        if (file == null) return;
+                        Intent send = new Intent(Intent.ACTION_SEND);
+                        send.setType("application/octet-stream");
+                        send.putExtra(Intent.EXTRA_STREAM, file);
+                        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        try {
+                            startActivity(Intent.createChooser(send, "Send the banner file"));
+                        } catch (Exception ignored) {
+                        }
+                    }
+                });
+            }
+        }, "save-banner").start();
     }
 
     /** Game menu > View 3D banner: shows it on this screen, with what was found (or why not). */
@@ -1603,11 +1938,18 @@ public class MainActivity extends Activity {
         final TextView info = text("", 13, SUBTEXT, false);
         info.setPadding(0, dp(8), 0, dp(8));
         box.addView(info, matchWrap());
+        TextView save = smallButton("Save banner file (to send if it looks wrong)");
+        save.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { saveBannerFile(g, info); }
+        });
+        box.addView(save, matchWrap());
         TextView close = smallButton("Close");
         close.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { d.dismiss(); }
         });
-        box.addView(close, matchWrap());
+        LinearLayout.LayoutParams clp = matchWrap();
+        clp.setMargins(0, dp(6), 0, 0);
+        box.addView(close, clp);
         d.setContentView(box);
         d.show();
         close.requestFocus();
@@ -1810,6 +2152,27 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams bp = matchWrap();
         bp.setMargins(0, dp(6), 0, 0);
         root.addView(buttons, bp);
+        if (!AzaharWatch.hasAccess(this)) {
+            TextView allow = smallButton("Closed Azahar yourself? Tap \"Back to games\". To have the app notice on "
+                    + "its own, turn on Usage access for it (opens Android settings)");
+            allow.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { openUsageAccess(); }
+            });
+            LinearLayout.LayoutParams ap = matchWrap();
+            ap.setMargins(0, dp(8), 0, 0);
+            root.addView(allow, ap);
+        }
+        ui.removeCallbacks(watchGame);
+        ui.postDelayed(watchGame, 3000);
+    }
+
+    private void openUsageAccess() {
+        try {
+            startActivity(AzaharWatch.settingsIntent(this));
+            status("Find Azahar 3D Toggle in the list and turn it on, then come back.", SUBTEXT);
+        } catch (Exception e) {
+            status("Couldn't open Usage access. It's in Android Settings > Apps > Special app access.", WARN);
+        }
     }
 
     // ---- per-game menu (hold a game, or Y) ---------------------------------------------------
@@ -1943,7 +2306,13 @@ public class MainActivity extends Activity {
                     val.setMinWidth(dp(60));
                     val.setGravity(Gravity.CENTER);
                     sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                        @Override public void onProgressChanged(SeekBar s, int v, boolean u) { val.setText(v + "%"); }
+                        @Override public void onProgressChanged(SeekBar s, int v, boolean u) {
+                            val.setText(v + "%");
+                            if (showcase != null && games != null && selectedPos >= 0 && selectedPos < games.size()
+                                    && games.get(selectedPos).uri.equals(g.uri)) {
+                                showcase.setDepth(v / 100f);
+                            }
+                        }
                         @Override public void onStartTrackingTouch(SeekBar s) {}
                         @Override public void onStopTrackingTouch(SeekBar s) {
                             p.depth = s.getProgress();
@@ -2537,6 +2906,11 @@ public class MainActivity extends Activity {
             @Override public void onProgressChanged(SeekBar s, int value, boolean fromUser) {
                 if (ignoreSeek) return;
                 setDepthUi(value, s);
+                // The banner in the glasses follows the slider when the selected game uses the default
+                if (fromUser && showcase != null && games != null && selectedPos >= 0 && selectedPos < games.size()
+                        && GameProfiles.get(MainActivity.this, games.get(selectedPos)).depth == null) {
+                    showcase.setDepth(value / 100f);
+                }
                 if (fromUser) {
                     pendingDepth = value;
                     ui.removeCallbacks(saveDepthSoon);
@@ -2838,6 +3212,7 @@ public class MainActivity extends Activity {
 
     private void showGames() {
         sortGames();
+        refreshPinnedShortcuts();
         if (grid == null) return;
         adapter.notifyDataSetChanged();
         boolean empty = games == null || games.isEmpty();
@@ -3317,9 +3692,7 @@ public class MainActivity extends Activity {
                     + "(Settings ⚙ > Lower screen lets you pick it.)", BAD);
             return;
         }
-        // With a Swap Screens button the game runs on the glasses, so swapping can move the
-        // touch screen into them. Without the glasses there, it runs on the lower screen as usual.
-        boolean onGlasses = prefs.getInt(KEY_SWAP_KEY, -1) > 0 && screens.glasses != null;
+        boolean onGlasses = false;
         ContentResolver cr = getContentResolver();
         Uri tree = treeUri();
         try {
@@ -3349,7 +3722,9 @@ public class MainActivity extends Activity {
             startActivity(cover, opts.toBundle());
 
             prefs.edit().putBoolean(KEY_GAME_ON_LOWER, true).putBoolean(KEY_GAME_ON_GLASSES, onGlasses)
-                    .putString(KEY_NOW_PLAYING, g.uri).apply();
+                    .putString(KEY_NOW_PLAYING, g.uri)
+                    .putLong(KEY_LAUNCH_TIME, System.currentTimeMillis())
+                    .putString(KEY_GAME_PACKAGE, pkg).apply();
             ui.post(new Runnable() {
                 @Override public void run() {
                     if (!showingSettings && !showingSetup) buildUi(); // switch to the "now playing" view
@@ -3360,14 +3735,7 @@ public class MainActivity extends Activity {
                       + ", touch screen on the Thor's lower screen."
                     : "Starting " + g.name + " on the lower screen" + (stereo ? " in 3D" : "") + ".";
             if (fixed) msg += " (Removed its own screen settings so it follows the glasses setup.)";
-            if (onGlasses && !prefs.getBoolean(KEY_GLASSES_SWAP_HINT, false)) {
-                prefs.edit().putBoolean(KEY_GLASSES_SWAP_HINT, true).apply();
-                String k = keyName(prefs.getInt(KEY_SWAP_KEY, -1));
-                msg += "\nPress " + k + " in the game to swap the glasses and the lower screen. If they start "
-                        + "the wrong way round, press it once; Azahar remembers it.";
-            } else if (onGlasses) {
-                // the lower-screen hints below don't apply
-            } else if (!prefs.getBoolean(KEY_SWAP_HINT, false)) {
+            if (!prefs.getBoolean(KEY_SWAP_HINT, false)) {
                 prefs.edit().putBoolean(KEY_SWAP_HINT, true).apply();
                 msg += "\nIf the lower screen shows the top screen, press Swap Screens once in Azahar. "
                         + "It stays right after that.";
@@ -3388,8 +3756,7 @@ public class MainActivity extends Activity {
      * the Thor's lower screen. Returns a problem to show, or null when it worked.
      */
     private String writeGlassesConfig(Display lower, boolean stereo, int depth, int layout) throws Exception {
-        return writeGlassesConfig(lower, stereo, depth, layout,
-                prefs.getInt(KEY_SWAP_KEY, -1) > 0 && screenState().glasses != null);
+        return writeGlassesConfig(lower, stereo, depth, layout, false);
     }
 
     /** onGlasses: run the game on the glasses (lower screen as Azahar's second screen). */
@@ -3431,7 +3798,7 @@ public class MainActivity extends Activity {
         }
         cfg.setResolution(prefs.getInt(KEY_RES_3D, DEFAULT_RES_3D));
         applyRefreshKey(cfg);
-        applySwapKey(cfg);
+        restoreSwapKey(cfg);
         String after = cfg.toText();
         if (!after.equals(before)) SafFiles.write(cr, ini, after);
         if (new AzaharConfig(SafFiles.read(cr, ini)).mode() != AzaharConfig.Mode.MODE_3D) {
@@ -3768,17 +4135,37 @@ public class MainActivity extends Activity {
         prefs.edit().remove(KEY_ORIG_HOTKEY).apply();
     }
 
-    /** In glasses mode: bind Swap Screens to the chosen button, remembering what it was. */
-    private void applySwapKey(AzaharConfig cfg) {
-        int key = prefs.getInt(KEY_SWAP_KEY, -1);
-        if (key <= 0) return;
-        if (!prefs.contains(KEY_ORIG_SWAP)) {
-            prefs.edit().putString(KEY_ORIG_SWAP, cfg.swapHotkey()).apply();
+    /**
+     * Version 2.9 had a Swap Screens button that ran glasses games in the glasses and rebound
+     * Azahar's Swap Screens hotkey. Puts both back once.
+     */
+    private void undoSwapButton() {
+        if (!prefs.contains(KEY_SWAP_KEY) && !prefs.contains(KEY_ORIG_SWAP)) return;
+        prefs.edit().remove(KEY_SWAP_KEY).apply();
+        if (!hasFolderAccess()) return;
+        try {
+            ContentResolver cr = getContentResolver();
+            Uri ini = SafFiles.findConfigIni(cr, treeUri());
+            if (ini == null) return;
+            AzaharConfig cfg = new AzaharConfig(SafFiles.read(cr, ini));
+            if (cfg.mode() == AzaharConfig.Mode.MODE_3D && cfg.gameOnGlasses()) {
+                // Back to the lower-screen setup (this also restores the hotkey)
+                writeGlassesConfig(screenState().lower, cfg.stereoOn(), prefs.getInt(KEY_DEPTH, DEFAULT_DEPTH),
+                        cfg.glassesLayout(), false);
+            } else {
+                String before = cfg.toText();
+                restoreSwapKey(cfg);
+                String after = cfg.toText();
+                if (!after.equals(before)) {
+                    backup(before);
+                    SafFiles.write(cr, ini, after);
+                }
+            }
+        } catch (Exception ignored) {
         }
-        cfg.setSwapHotkey(AzaharConfig.buttonBinding(key));
     }
 
-    /** In 2D: put Swap Screens back to the user's own hotkey. */
+    /** Puts Azahar's Swap Screens hotkey back to the user's own (version 2.9 could change it). */
     private void restoreSwapKey(AzaharConfig cfg) {
         if (!prefs.contains(KEY_ORIG_SWAP)) return;
         cfg.setSwapHotkey(prefs.getString(KEY_ORIG_SWAP, ""));
@@ -3803,26 +4190,16 @@ public class MainActivity extends Activity {
     }
 
     private void refreshKeyMenu() {
-        keyMenu(false);
-    }
-
-    private void swapKeyMenu() {
-        keyMenu(true);
-    }
-
-    private void keyMenu(final boolean swap) {
-        final int current = prefs.getInt(swap ? KEY_SWAP_KEY : KEY_REFRESH_KEY, -1);
+        final int current = prefs.getInt(KEY_REFRESH_KEY, -1);
         String[] items = current > 0
-                ? new String[] {"Choose a different button", swap ? "Don't use a swap button" : "Don't use a refresh button"}
+                ? new String[] {"Choose a different button", "Don't use a refresh button"}
                 : new String[] {"Choose a button"};
         new AlertDialog.Builder(this)
-                .setTitle(swap ? "Swap Screens button (glasses only)" : "Refresh button (3D only)")
+                .setTitle("Refresh button (3D only)")
                 .setItems(items, new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int which) {
                         if (which == 0) {
-                            captureKey(swap);
-                        } else if (swap) {
-                            setSwapKey(-1);
+                            captureRefreshKey();
                         } else {
                             setRefreshKey(-1);
                         }
@@ -3832,22 +4209,14 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    private void captureRefreshKey() {
-        captureKey(false);
-    }
-
     /** Waits for a button press on the Thor and uses that button. */
-    private void captureKey(final boolean swap) {
+    private void captureRefreshKey() {
         final int[] downKey = {-1};
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("Press the button to use")
-                .setMessage(swap
-                        ? "Press the Thor button that should swap the glasses and the lower screen while you "
-                          + "play. Pick one your games don't use, like L3 or R3 (clicking a stick).\n\n"
-                          + "It's only set in glasses mode. Switching to 2D puts your own Swap Screens hotkey back."
-                        : "Press the Thor button that should apply the depth slider while you play in 3D. "
-                          + "Pick one your games don't use, like L3 or R3 (clicking a stick).\n\n"
-                          + "It only does this in 3D. Switching to 2D puts your Cycle Layouts hotkey back.")
+                .setMessage("Press the Thor button that should apply the depth slider while you play in 3D. "
+                        + "Pick one your games don't use, like L3 or R3 (clicking a stick).\n\n"
+                        + "It only does this in 3D. Switching to 2D puts your Cycle Layouts hotkey back.")
                 .setNegativeButton("Cancel", null)
                 .create();
         dialog.setOnKeyListener(new DialogInterface.OnKeyListener() {
@@ -3864,7 +4233,7 @@ public class MainActivity extends Activity {
                 }
                 if (event.getAction() == KeyEvent.ACTION_UP && downKey[0] == code) {
                     d.dismiss();
-                    confirmKey(swap, code);
+                    confirmRefreshKey(code);
                 }
                 return true; // the A that opened this dialog doesn't count
             }
@@ -3872,89 +4241,24 @@ public class MainActivity extends Activity {
         dialog.show();
     }
 
-    private void confirmKey(final boolean swap, final int code) {
-        int other = prefs.getInt(swap ? KEY_REFRESH_KEY : KEY_SWAP_KEY, -1);
-        if (other == code) {
-            new AlertDialog.Builder(this)
-                    .setTitle(keyName(code) + " is taken")
-                    .setMessage(keyName(code) + " is already your " + (swap ? "refresh" : "Swap Screens")
-                            + " button. Pick a different one.")
-                    .setPositiveButton("Pick another", new DialogInterface.OnClickListener() {
-                        @Override public void onClick(DialogInterface d, int w) { captureKey(swap); }
-                    })
-                    .setNegativeButton("Cancel", null)
-                    .show();
-            return;
-        }
+    private void confirmRefreshKey(final int code) {
         AzaharConfig cfg = readConfig();
-        List<String> used = new ArrayList<>();
-        if (cfg != null) {
-            for (String k : cfg.controlsUsingButton(code,
-                    swap ? AzaharConfig.HOTKEY_SWAP : AzaharConfig.HOTKEY_CYCLE_LAYOUT)) {
-                // Our own other button shows up here while glasses mode is on; that's handled above.
-                if (!k.equals(swap ? AzaharConfig.HOTKEY_CYCLE_LAYOUT : AzaharConfig.HOTKEY_SWAP)) used.add(k);
-            }
-        }
+        List<String> used = cfg == null ? new ArrayList<String>() : cfg.controlsUsingButton(code);
         if (used.isEmpty()) {
-            if (swap) setSwapKey(code); else setRefreshKey(code);
+            setRefreshKey(code);
             return;
         }
         new AlertDialog.Builder(this)
                 .setTitle(keyName(code) + " is already used")
                 .setMessage("Azahar already uses " + keyName(code) + " for: " + TextUtils.join(", ", used)
-                        + ".\n\nIn glasses mode it would " + (swap ? "swap the screens" : "refresh the settings")
-                        + " instead of doing that. Use it anyway?")
+                        + ".\n\nIn 3D it would refresh the settings instead of doing that. Use it anyway?")
                 .setPositiveButton("Use it", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int w) {
-                        if (swap) setSwapKey(code); else setRefreshKey(code);
-                    }
+                    @Override public void onClick(DialogInterface d, int w) { setRefreshKey(code); }
                 })
                 .setNegativeButton("Pick another", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int w) { captureKey(swap); }
+                    @Override public void onClick(DialogInterface d, int w) { captureRefreshKey(); }
                 })
                 .show();
-    }
-
-    /** Saves the swap button; if Azahar is in glasses mode right now, writes the binding there too. */
-    private void setSwapKey(int code) {
-        if (code > 0) {
-            prefs.edit().putInt(KEY_SWAP_KEY, code).apply();
-        } else {
-            prefs.edit().remove(KEY_SWAP_KEY).apply();
-        }
-        String note = "";
-        if (hasFolderAccess()) {
-            try {
-                ContentResolver cr = getContentResolver();
-                Uri ini = SafFiles.findConfigIni(cr, treeUri());
-                if (ini != null) {
-                    String before = SafFiles.read(cr, ini);
-                    AzaharConfig cfg = new AzaharConfig(before);
-                    if (cfg.mode() == AzaharConfig.Mode.MODE_3D) {
-                        if (code > 0) applySwapKey(cfg); else restoreSwapKey(cfg);
-                        String after = cfg.toText();
-                        if (!after.equals(before)) {
-                            backup(before);
-                            SafFiles.write(cr, ini, after);
-                        }
-                    }
-                    String enable = cfg.get(AzaharConfig.CONTROLS, "hotkey_enable");
-                    if (code > 0 && enable != null && !enable.trim().isEmpty()) {
-                        note = " You have a Hotkey Enable button set in Azahar, so hold it while pressing "
-                                + keyName(code) + ".";
-                    }
-                }
-            } catch (Exception e) {
-                status("Couldn't save it to Azahar: " + e.getMessage(), BAD);
-                refreshButtons();
-                return;
-            }
-        }
-        refreshButtons();
-        status(code > 0
-                ? "Swap Screens button set to " + keyName(code) + ". From the next game you start, glasses games "
-                  + "run in the glasses and " + keyName(code) + " swaps them with the lower screen." + note
-                : "No swap button. Glasses games run on the lower screen again from the next game you start.", GOOD);
     }
 
     /** Saves the choice; if Azahar is in 3D right now, writes it there too. */

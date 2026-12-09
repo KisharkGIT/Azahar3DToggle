@@ -33,6 +33,7 @@ interface BannerGl {
     int GL_BACK = 0x0405;
     int GL_TRIANGLES = 0x0004;
     int GL_LEQUAL = 0x0203;
+    int GL_POLYGON_OFFSET_FILL = 0x8037;
 
     int createShader(int type);
     void shaderSource(int shader, String source);
@@ -86,5 +87,6 @@ interface BannerGl {
     void depthFunc(int func);
     void blendFuncSeparate(int src, int dst, int srcAlpha, int dstAlpha);
     void cullFace(int mode);
+    void polygonOffset(float factor, float units);
     void drawArrays(int mode, int first, int count);
 }

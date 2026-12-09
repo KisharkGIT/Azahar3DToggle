@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Closes Azahar (only while it's hidden) so it re-reads its settings when a game starts. -->
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
+    <!-- Optional (Usage access switch): notices when you close Azahar yourself. -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
 
     <!-- Lets this app see and open Azahar (Android hides other apps by default). -->
     <queries>
@@ -30,6 +32,28 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- For frontends like iiSU: opens a game file straight into glasses mode. Invisible. -->
+        <activity
+            android:name=".PlayInGlassesActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:label="Azahar 3D Toggle (glasses)"
+            android:noHistory="true"
+            android:taskAffinity="dev.mmrock9.azahar3dtoggle.play"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/octet-stream" android:scheme="content" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
             </intent-filter>
         </activity>
 

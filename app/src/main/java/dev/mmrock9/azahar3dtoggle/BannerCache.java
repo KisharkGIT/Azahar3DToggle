@@ -73,6 +73,11 @@ final class BannerCache {
     }
 
     static BannerModel read(Context ctx, GameLibrary.Game g) throws IOException {
+        return BannerModel.fromBanner(readRaw(ctx, g));
+    }
+
+    /** The banner block exactly as stored in the game file. */
+    static byte[] readRaw(Context ctx, GameLibrary.Game g) throws IOException {
         try (ParcelFileDescriptor pfd = ctx.getContentResolver().openFileDescriptor(Uri.parse(g.uri), "r")) {
             if (pfd == null) throw new IOException("couldn't open the game file");
             try (FileInputStream in = new FileInputStream(pfd.getFileDescriptor())) {
@@ -88,7 +93,7 @@ final class BannerCache {
                     throw new IOException("couldn't find a banner in the file (it may be encrypted, or a format "
                             + "without one)");
                 }
-                return BannerModel.fromBanner(banner);
+                return banner;
             }
         }
     }

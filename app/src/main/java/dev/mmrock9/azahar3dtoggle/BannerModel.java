@@ -62,6 +62,8 @@ final class BannerModel {
         /** PICA blend factors (src/dst colour, src/dst alpha) and equations. */
         int blendSrc = 6, blendDst = 7, blendSrcA = 6, blendDstA = 7;
         boolean depthTest = true;
+        /** Decals drawn on top of other surfaces are pulled toward the viewer by this much. */
+        float polygonOffset;
         boolean depthWrite = true;
         boolean alphaTest;
         int alphaFunc = 7;     // PICA test func (7 = greater-or-equal)
@@ -83,6 +85,12 @@ final class BannerModel {
         int bone = -1;
         /** Triangle list, 3 floats per vertex. */
         float[] position;
+        /**
+         * For parts that bend with several bones: per vertex up to 4 bone numbers (-1 unused) and
+         * weights. Then position/normal are the rest pose in model space, re-posed each frame.
+         */
+        int[] skinBones;
+        float[] skinWeights;
         float[] normal;               // null when the mesh has none
         float[][] uv = new float[3][]; // per UV set, 2 floats per vertex, or null
         float[] color;                // 4 floats per vertex, or null (white)
@@ -143,6 +151,58 @@ final class BannerModel {
     float animationFrames;
     boolean animationLoops = true;
     float[] modelWorld = Mat.identity();
+    /** Bone world matrices at rest (no animation), and their inverses, for skinning. */
+    float[][] restWorld = new float[0][];
+    float[][] restInverse = new float[0][];
+
+    /** Per-bone skinning matrices for a frame: pose * inverse(rest). */
+    float[][] skinMatrices(float[][] pose) {
+        float[][] m = new float[pose.length][];
+        for (int i = 0; i < pose.length; i++) {
+            m[i] = i < restInverse.length && restInverse[i] != null ? Mat.mul(pose[i], restInverse[i]) : Mat.identity();
+        }
+        return m;
+    }
+
+    /** Skins a mesh's rest positions (and normals, when out != null) with the given matrices. */
+    static void skin(Mesh mesh, float[][] skin, float[] outPos, float[] outNormal) {
+        int n = mesh.vertexCount();
+        float[] p = mesh.position, nr = mesh.normal;
+        for (int v = 0; v < n; v++) {
+            float x = p[v * 3], y = p[v * 3 + 1], z = p[v * 3 + 2];
+            float sx = 0, sy = 0, sz = 0, nx = 0, ny = 0, nz = 0, total = 0;
+            for (int k = 0; k < 4; k++) {
+                int b = mesh.skinBones[v * 4 + k];
+                float w = mesh.skinWeights[v * 4 + k];
+                if (b < 0 || w <= 0 || b >= skin.length) continue;
+                float[] m = skin[b];
+                sx += w * Mat.x(m, x, y, z);
+                sy += w * Mat.y(m, x, y, z);
+                sz += w * Mat.z(m, x, y, z);
+                if (outNormal != null && nr != null) {
+                    float a = nr[v * 3], c = nr[v * 3 + 1], d = nr[v * 3 + 2];
+                    nx += w * Mat.rx(m, a, c, d);
+                    ny += w * Mat.ry(m, a, c, d);
+                    nz += w * Mat.rz(m, a, c, d);
+                }
+                total += w;
+            }
+            if (total <= 0) {
+                sx = x; sy = y; sz = z; total = 1;
+                if (nr != null) { nx = nr[v * 3]; ny = nr[v * 3 + 1]; nz = nr[v * 3 + 2]; }
+            }
+            outPos[v * 3] = sx / total;
+            outPos[v * 3 + 1] = sy / total;
+            outPos[v * 3 + 2] = sz / total;
+            if (outNormal != null && nr != null) {
+                float l = (float) Math.sqrt(nx * nx + ny * ny + nz * nz);
+                if (l < 1e-6f) l = 1;
+                outNormal[v * 3] = nx / l;
+                outNormal[v * 3 + 1] = ny / l;
+                outNormal[v * 3 + 2] = nz / l;
+            }
+        }
+    }
 
     /**
      * World matrices for every bone at the given animation frame (rest pose when there's no
@@ -273,6 +333,12 @@ final class BannerModel {
             if (models.isEmpty()) throw new IOException("the banner has no model");
             // Only the first model is the banner (later ones would need their own skeletons)
             readModel(models.get(0)[1]);
+            float savedFrames = out.animationFrames;
+            out.animationFrames = 0;
+            out.restWorld = out.pose(0);
+            out.animationFrames = savedFrames;
+            out.restInverse = new float[out.restWorld.length][];
+            for (int i = 0; i < out.restWorld.length; i++) out.restInverse[i] = Mat.inverse(out.restWorld[i]);
             if (out.meshes.isEmpty()) throw new IOException("the model has nothing to draw");
             try {
                 List<int[]> anims = dict(data + 8 + 9 * 8);
@@ -657,6 +723,10 @@ final class BannerModel {
             mat.specular0 = rgba(mt + 0xE0);
             for (int i = 0; i < 6; i++) mat.constants[i] = rgba(mt + 0xE8 + i * 4);
 
+            if (u32(b, mt + 0x104) != 0 || (flags & 0x20) != 0) {
+                float unit = f(mt + 0x10C);
+                mat.polygonOffset = finite(unit) && unit != 0 ? unit : -1;
+            }
             int cull = (int) u32(b, mt + 0x108);
             mat.cull = cull == 0 ? 1 : cull == 1 ? 2 : 0;
             long depthFlags = u32(b, mt + 0x118);
@@ -910,6 +980,8 @@ final class BannerModel {
             if (pos == null || pos.fixed != null || vertexCount <= 0) return null;
 
             FloatList P = new FloatList(), N = nrm != null ? new FloatList() : null;
+            java.util.ArrayList<int[]> skinB = new java.util.ArrayList<>();
+            FloatList skinW = new FloatList();
             FloatList C = col != null ? new FloatList() : null;
             FloatList[] T = new FloatList[3];
             for (int i = 0; i < 3; i++) if (uv[i] != null) T[i] = new FloatList();
@@ -976,6 +1048,35 @@ final class BannerModel {
                                 if (bone >= 0 && bone < boneWorld.length) m = Mat.mul(modelWorld, boneWorld[bone]);
                             }
                             P.add(Mat.x(m, x, y, z), Mat.y(m, x, y, z), Mat.z(m, x, y, z));
+                            // Which bones move this corner, and how much
+                            int[] vb = {-1, -1, -1, -1};
+                            float[] vw = new float[4];
+                            if (!boneSpace && bones.length > 0) {
+                                if (skinning == 2 && bIdx != null) {
+                                    bIdx.get(corner, bi);
+                                    if (bW != null) {
+                                        bW.get(corner, bw);
+                                    } else {
+                                        bw[0] = 1; bw[1] = bw[2] = bw[3] = 0;
+                                    }
+                                    int count = Math.min(4, Math.max(1, bIdx.count));
+                                    for (int k = 0; k < count; k++) {
+                                        int slot = (int) bi[k];
+                                        if (slot >= 0 && slot < bones.length) {
+                                            vb[k] = bones[slot];
+                                            vw[k] = bW != null ? bw[k] : (k == 0 ? 1 : 0);
+                                        }
+                                    }
+                                } else {
+                                    int which = bIdx != null ? (int) bIdx.get(corner, bi)[0] : 0;
+                                    if (which < 0 || which >= bones.length) which = 0;
+                                    vb[0] = bones[which];
+                                    vw[0] = 1;
+                                }
+                            }
+                            skinB.add(vb);
+                            skinW.add(vw[0], vw[1]);
+                            skinW.add(vw[2], vw[3]);
                             if (N != null) {
                                 nrm.get(corner, tmp);
                                 float nx = Mat.rx(m, tmp[0], tmp[1], tmp[2]);
@@ -1007,6 +1108,13 @@ final class BannerModel {
             if (C != null) mesh.color = C.toArray();
             for (int i = 0; i < 3; i++) if (T[i] != null) mesh.uv[i] = T[i].toArray();
             if (boneSpace) mesh.bone = onlyBone;
+            boolean anySkin = false;
+            for (int[] vb : skinB) if (vb[0] >= 0) { anySkin = true; break; }
+            if (!boneSpace && anySkin && skinB.size() == mesh.vertexCount()) {
+                mesh.skinBones = new int[skinB.size() * 4];
+                for (int i = 0; i < skinB.size(); i++) System.arraycopy(skinB.get(i), 0, mesh.skinBones, i * 4, 4);
+                mesh.skinWeights = skinW.toArray();
+            }
             if (billboardBone >= 0) {
                 float[] w = Mat.mul(modelWorld, boneWorld[billboardBone]);
                 mesh.billboard = true;
@@ -1145,8 +1253,8 @@ final class BannerModel {
                             r = g = bl = d[p] & 0xFF;
                             p++;
                             break;
-                        case 8: // A8
-                            r = g = bl = 255; a = d[p] & 0xFF;
+                        case 8: // A8 (the 3DS gives these black colour)
+                            r = g = bl = 0; a = d[p] & 0xFF;
                             p++;
                             break;
                         case 9: // LA4
@@ -1162,7 +1270,7 @@ final class BannerModel {
                         default: { // A4
                             int v = high ? (d[p++] >> 4) & 0xF : d[p] & 0xF;
                             high = !high;
-                            r = g = bl = 255; a = v * 17;
+                            r = g = bl = 0; a = v * 17;
                             break;
                         }
                     }
@@ -1344,6 +1452,24 @@ final class BannerModel {
             m[14] = t[2];
             m[15] = 1;
             return m;
+        }
+
+        /** Inverse of an affine matrix (rotation/scale + translation). */
+        static float[] inverse(float[] m) {
+            float a = m[0], b = m[4], c = m[8], d = m[1], e = m[5], f = m[9], g = m[2], h = m[6], i = m[10];
+            float det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+            if (Math.abs(det) < 1e-12f) return identity();
+            float s = 1 / det;
+            float[] r = new float[16];
+            r[0] = (e * i - f * h) * s;  r[4] = (c * h - b * i) * s;  r[8] = (b * f - c * e) * s;
+            r[1] = (f * g - d * i) * s;  r[5] = (a * i - c * g) * s;  r[9] = (c * d - a * f) * s;
+            r[2] = (d * h - e * g) * s;  r[6] = (b * g - a * h) * s;  r[10] = (a * e - b * d) * s;
+            float tx = m[12], ty = m[13], tz = m[14];
+            r[12] = -(r[0] * tx + r[4] * ty + r[8] * tz);
+            r[13] = -(r[1] * tx + r[5] * ty + r[9] * tz);
+            r[14] = -(r[2] * tx + r[6] * ty + r[10] * tz);
+            r[15] = 1;
+            return r;
         }
 
         static float x(float[] m, float x, float y, float z) { return m[0] * x + m[4] * y + m[8] * z + m[12]; }

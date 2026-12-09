@@ -226,9 +226,7 @@ public final class AzaharConfig {
         set(RENDERER, WHICH_DISPLAY, "0");
         set(LAYOUT, SWAP, "false");
         set(LAYOUT, ENABLE_SECONDARY, "true");
-        // The bottom screen while Swap Screens is off (same picture as "bottom only"); swapping
-        // then trades the two Thor screens instead of showing the touch screen twice.
-        set(LAYOUT, SECONDARY_LAYOUT, SECONDARY_OPPOSITE);
+        set(LAYOUT, SECONDARY_LAYOUT, SECONDARY_BOTTOM);
         set(LAYOUT, LAYOUT_OPTION, layout == GLASSES_BOTH ? LAYOUT_LARGE : LAYOUT_SINGLE);
         set(LAYOUT, PORTRAIT_LAYOUT_OPTION, "0");
     }
