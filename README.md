@@ -87,6 +87,11 @@ user folder, so settings and saves are the same.
 
 ## Notes
 
+- **3D banners:** the app reads each game's HOME Menu banner model straight from the game file
+  (LZ11-packed CGFX: meshes, bones, textures incl. ETC1, texture combiners, the banner's own
+  animation) and draws it with OpenGL ES. In glasses mode the glasses show the selected game's banner
+  while you browse (side by side when they're in 3D mode), the Thor's lower screen shows it too, and
+  the game menu has "View 3D banner" with what was found. Encrypted games fall back to the icon.
 - **Swap Screens button:** Settings > Glasses > Swap Screens button. With one set, glasses games run
   in the glasses (the Thor's lower screen is Azahar's second screen, touch still works), and the
   button trades the glasses and the lower screen mid-game, in 3D too. 2D gets your own hotkey back.

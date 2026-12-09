@@ -96,6 +96,7 @@ public class MainActivity extends Activity {
     private static final String KEY_LAST_BACKUP_INFO = "last_backup_info";
     private static final String KEY_GLASSES_PROMPTS = "glasses_prompts";
     private static final String KEY_PREVIEW = "lower_preview";
+    private static final String KEY_GLASSES_BANNER = "glasses_banner";
     static final String ACTION_PLAY_GLASSES = "dev.mmrock9.azahar3dtoggle.PLAY_GLASSES";
     static final String EXTRA_URI = "game_uri";
     static final String EXTRA_NAME = "game_name";
@@ -188,6 +189,7 @@ public class MainActivity extends Activity {
     private AzaharConfig.Mode cachedMode;
     private DisplayManager.DisplayListener glassesWatcher;
     private LowerPreview preview;
+    private GlassesShowcase showcase;
     private boolean showingSetup;
     private int setupStep;
     private static final String KEY_SETUP_DONE = "setup_done";
@@ -998,7 +1000,10 @@ public class MainActivity extends Activity {
         addRow(root, open);
         addRow(root, toggleButton("Ask to switch modes when the glasses are plugged in or unplugged",
                 KEY_GLASSES_PROMPTS, true));
-        addRow(root, toggleButton("Show the selected game on the Thor's lower screen", KEY_PREVIEW, true));
+        addRow(root, toggleButton("Show the selected game (and its 3D banner) on the Thor's lower screen",
+                KEY_PREVIEW, true));
+        addRow(root, toggleButton("In glasses mode, show the selected game's 3D banner in the glasses while you browse",
+                KEY_GLASSES_BANNER, true));
         root.addView(setupText("\nFor glasses play:\n"
                 + "  •  Thor Settings > Video Output > \"Turn off handheld console's screen\" must be OFF.\n"
                 + "  •  AYN menu > Focus Mode on Auto works: the app hands the controls back to the game "
@@ -1255,6 +1260,7 @@ public class MainActivity extends Activity {
     // ---- the selected game on the Thor's lower screen --------------------------------------
 
     private void dismissPreview() {
+        ui.removeCallbacks(loadBanner);
         if (preview != null) {
             try {
                 preview.dismiss();
@@ -1262,14 +1268,51 @@ public class MainActivity extends Activity {
             }
             preview = null;
         }
+        dismissShowcase();
     }
 
+    private void dismissShowcase() {
+        if (showcase != null) {
+            try {
+                showcase.dismiss();
+            } catch (Exception ignored) {
+            }
+            showcase = null;
+        }
+    }
+
+    /** Reads the selected game's 3D banner (after a moment, so fast scrolling doesn't queue them all). */
+    private final Runnable loadBanner = new Runnable() {
+        @Override public void run() {
+            if (games == null || selectedPos < 0 || selectedPos >= games.size()) return;
+            if (preview == null && showcase == null) return;
+            BannerCache.load(MainActivity.this, games.get(selectedPos), new BannerCache.Callback() {
+                @Override public void loaded(GameLibrary.Game g, BannerModel model, String problem) {
+                    if (games == null || selectedPos < 0 || selectedPos >= games.size()
+                            || !games.get(selectedPos).uri.equals(g.uri)) {
+                        return;
+                    }
+                    if (preview != null) preview.showModel(g.uri, model);
+                    if (showcase != null) showcase.showModel(g.uri, model);
+                }
+            });
+        }
+    };
+
     private void updatePreview() {
+        updateShowcase();
         boolean want = resumed && prefs.getBoolean(KEY_PREVIEW, true) && !showingSettings && !showingSetup
                 && grid != null && games != null && selectedPos >= 0 && selectedPos < games.size();
         Display lower = want ? screenState().lower : null;
         if (lower == null) {
-            dismissPreview();
+            if (preview != null) {
+                try {
+                    preview.dismiss();
+                } catch (Exception ignored) {
+                }
+                preview = null;
+            }
+            requestBanner();
             return;
         }
         if (preview == null || preview.getDisplay().getDisplayId() != lower.getDisplayId()) {
@@ -1287,11 +1330,138 @@ public class MainActivity extends Activity {
         preview.bind(g, icon(g), gameColors(g), glasses
                 ? "Starts with the glasses" + (prefs.getInt(KEY_STEREO, 1) == 1 ? " in 3D" : "")
                 : "Starts in 2D on the Thor");
+        requestBanner();
+    }
+
+    private void requestBanner() {
+        ui.removeCallbacks(loadBanner);
+        if (preview == null && showcase == null) return;
+        ui.postDelayed(loadBanner, 160);
+    }
+
+    /**
+     * In glasses mode, while you browse, the glasses show the selected game's HOME Menu banner
+     * turning, in 3D when they're in 3D mode.
+     */
+    private void updateShowcase() {
+        boolean want = resumed && prefs.getBoolean(KEY_GLASSES_BANNER, true) && !showingSettings && !showingSetup
+                && grid != null && games != null && selectedPos >= 0 && selectedPos < games.size()
+                && cachedMode == AzaharConfig.Mode.MODE_3D;
+        Display glasses = want ? screenState().glasses : null;
+        if (glasses == null) {
+            dismissShowcase();
+            return;
+        }
+        if (showcase == null || showcase.getDisplay().getDisplayId() != glasses.getDisplayId()) {
+            dismissShowcase();
+            try {
+                showcase = new GlassesShowcase(this, glasses);
+                showcase.show();
+            } catch (Exception e) {
+                showcase = null;
+                return;
+            }
+        }
+        Display.Mode m = glasses.getMode();
+        boolean sbs = Screens.isSideBySide3D(m.getPhysicalWidth(), m.getPhysicalHeight());
+        GameLibrary.Game g = games.get(selectedPos);
+        showcase.bind(g, icon(g), sbs, prefs.getInt(KEY_DEPTH, DEFAULT_DEPTH) / 100f);
+    }
+
+    private static float[] rgbaOf(int argb, float alpha) {
+        return new float[] {((argb >> 16) & 0xFF) / 255f, ((argb >> 8) & 0xFF) / 255f, (argb & 0xFF) / 255f, alpha};
+    }
+
+    /** The glasses while browsing: the game's 3D banner on black (see-through in the glasses). */
+    final class GlassesShowcase extends android.app.Presentation {
+        private final FrameLayout root;
+        private final BannerView banner;
+        private final LinearLayout fallback;
+        private String shownUri;
+        private BannerModel shownModel;
+        private boolean stereo;
+        private GameLibrary.Game game;
+        private Bitmap icon;
+
+        GlassesShowcase(Context ctx, Display display) {
+            super(ctx, display);
+            Context c = getContext();
+            root = new FrameLayout(c);
+            root.setBackgroundColor(0xFF000000);
+            banner = new BannerView(c, new float[] {0, 0, 0, 1});
+            banner.setVisibility(View.GONE);
+            root.addView(banner, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            fallback = new LinearLayout(c);
+            fallback.setOrientation(LinearLayout.HORIZONTAL);
+            root.addView(fallback, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            setContentView(root);
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+
+        void bind(GameLibrary.Game g, Bitmap ic, boolean sideBySide, float depth) {
+            boolean changed = game == null || !game.uri.equals(g.uri) || stereo != sideBySide;
+            game = g;
+            icon = ic;
+            stereo = sideBySide;
+            banner.setStereo(sideBySide, depth);
+            if (!g.uri.equals(shownUri)) {
+                // Until its banner is read: the icon (once per eye in 3D)
+                shownUri = null;
+                banner.setVisibility(View.GONE);
+                fallback.setVisibility(View.VISIBLE);
+            }
+            if (changed) buildFallback();
+        }
+
+        private void buildFallback() {
+            fallback.removeAllViews();
+            int copies = stereo ? 2 : 1;
+            for (int i = 0; i < copies; i++) {
+                LinearLayout eye = new LinearLayout(getContext());
+                eye.setOrientation(LinearLayout.VERTICAL);
+                eye.setGravity(Gravity.CENTER);
+                GameTile t = new GameTile(getContext());
+                t.setGame(icon, game.name);
+                eye.addView(t, new LinearLayout.LayoutParams(dp(150), dp(150)));
+                TextView n = new TextView(getContext());
+                n.setText(game.name);
+                n.setTextColor(TEXT);
+                n.setTextSize(20);
+                n.setGravity(Gravity.CENTER);
+                n.setPadding(dp(12), dp(10), dp(12), 0);
+                eye.addView(n, new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                fallback.addView(eye, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
+            }
+        }
+
+        /** The banner for uri arrived (null: the game has none we can read; keep the icon). */
+        void showModel(String uri, BannerModel m) {
+            if (game == null || !game.uri.equals(uri)) return;
+            shownUri = uri;
+            if (m == null) {
+                banner.setVisibility(View.GONE);
+                fallback.setVisibility(View.VISIBLE);
+                return;
+            }
+            if (m != shownModel) {
+                shownModel = m;
+                banner.setModel(m);
+            }
+            fallback.setVisibility(View.GONE);
+            banner.setVisibility(View.VISIBLE);
+        }
     }
 
     /** Shown on the lower screen while you browse: the selected game, big. Tap it to start. */
     final class LowerPreview extends android.app.Presentation {
         private final GameTile tile;
+        private final BannerView banner;
+        private BannerModel shownModel;
+        private String uri;
         private final TextView name;
         private final TextView publisher;
         private final TextView mode;
@@ -1304,8 +1474,15 @@ public class MainActivity extends Activity {
             root.setOrientation(LinearLayout.VERTICAL);
             root.setGravity(Gravity.CENTER);
             root.setPadding(dp(24), dp(24), dp(24), dp(24));
+            // The game's 3D banner when it can be read, its icon until then
+            FrameLayout stage = new FrameLayout(c);
             tile = new GameTile(c);
-            root.addView(tile, new LinearLayout.LayoutParams(dp(200), dp(200)));
+            stage.addView(tile, new FrameLayout.LayoutParams(dp(200), dp(200), Gravity.CENTER));
+            banner = new BannerView(c, new float[] {0, 0, 0, 0});
+            banner.setVisibility(View.GONE);
+            stage.addView(banner, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            root.addView(stage, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(300)));
             name = new TextView(c);
             name.setTextSize(24);
             name.setTextColor(TEXT);
@@ -1352,6 +1529,11 @@ public class MainActivity extends Activity {
             root.setBackground(bg);
             tile.setGame(icon, g.name);
             tile.invalidate();
+            if (!g.uri.equals(uri)) {
+                uri = g.uri;
+                banner.setVisibility(View.GONE);
+                tile.setVisibility(View.VISIBLE);
+            }
             name.setText(g.name);
             boolean pub = g.publisher != null && !g.publisher.isEmpty();
             publisher.setText(pub ? g.publisher : "");
@@ -1363,6 +1545,75 @@ public class MainActivity extends Activity {
             chip.setCornerRadius(dp(14));
             mode.setBackground(chip);
         }
+
+        void showModel(String forUri, BannerModel m) {
+            if (!forUri.equals(uri)) return;
+            if (m == null) {
+                banner.setVisibility(View.GONE);
+                tile.setVisibility(View.VISIBLE);
+                return;
+            }
+            if (m != shownModel) {
+                shownModel = m;
+                banner.setModel(m);
+            }
+            tile.setVisibility(View.GONE);
+            banner.setVisibility(View.VISIBLE);
+        }
+    }
+
+    /** Game menu > View 3D banner: shows it on this screen, with what was found (or why not). */
+    private void showBanner(final GameLibrary.Game g) {
+        final android.app.Dialog d = new android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(BG);
+        box.setPadding(dp(20), dp(16), dp(20), dp(16));
+        TextView title = text(g.name, 20, TEXT, true);
+        box.addView(title, matchWrap());
+        FrameLayout stage = new FrameLayout(this);
+        final TextView waiting = text("Reading the banner from the game file…", 15, SUBTEXT, false);
+        waiting.setGravity(Gravity.CENTER);
+        stage.addView(waiting, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        final BannerView view = new BannerView(this, rgbaOf(BG, 1f));
+        view.setVisibility(View.GONE);
+        stage.addView(view, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        box.addView(stage, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        final TextView info = text("", 13, SUBTEXT, false);
+        info.setPadding(0, dp(8), 0, dp(8));
+        box.addView(info, matchWrap());
+        TextView close = smallButton("Close");
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { d.dismiss(); }
+        });
+        box.addView(close, matchWrap());
+        d.setContentView(box);
+        d.show();
+        close.requestFocus();
+        BannerCache.load(this, g, new BannerCache.Callback() {
+            @Override public void loaded(GameLibrary.Game game, BannerModel model, String problem) {
+                if (!d.isShowing()) return;
+                if (model == null) {
+                    waiting.setText("No 3D banner for this game.\n" + problem);
+                    info.setText("The glasses and the lower screen show its icon instead.");
+                    return;
+                }
+                waiting.setVisibility(View.GONE);
+                view.setVisibility(View.VISIBLE);
+                view.setModel(model);
+                info.setText("3D banner: " + BannerCache.describe(model)
+                        + (model.notes.isEmpty() ? "" : "\nNotes: " + TextUtils.join("; ", model.notes)));
+                ui.postDelayed(new Runnable() {
+                    @Override public void run() {
+                        if (d.isShowing() && view.glError != null) {
+                            info.append("\nDrawing problem: " + view.glError);
+                        }
+                    }
+                }, 1500);
+            }
+        });
     }
 
     // ---- performance ---------------------------------------------------------------------
@@ -1771,6 +2022,14 @@ public class MainActivity extends Activity {
                     foot.addView(b, lp);
                 }
                 box.addView(foot, matchWrap());
+
+                TextView see = smallButton("View 3D banner (the model a 3DS shows for it)");
+                see.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { showBanner(g); }
+                });
+                LinearLayout.LayoutParams sl = matchWrap();
+                sl.setMargins(dp(3), dp(8), dp(3), 0);
+                box.addView(see, sl);
 
                 TextView pin = smallButton("Add to home screen: opens straight into glasses mode");
                 pin.setOnClickListener(new View.OnClickListener() {
