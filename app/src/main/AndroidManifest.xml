@@ -42,5 +42,15 @@
             android:noHistory="true"
             android:taskAffinity="dev.mmrock9.azahar3dtoggle.cover"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen" />
+
+        <!-- Invisible: opens and closes on the lower screen to hand the controls back to the game. -->
+        <activity
+            android:name=".ReturnFocusActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|keyboard|keyboardHidden|navigation"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity="dev.mmrock9.azahar3dtoggle.focus"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
     </application>
 </manifest>

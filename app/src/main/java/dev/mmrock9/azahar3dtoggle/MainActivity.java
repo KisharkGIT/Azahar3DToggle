@@ -106,6 +106,9 @@ public class MainActivity extends Activity {
     /** Button that applies the depth slider mid-game (Azahar's Cycle Layouts hotkey, 3D only). */
     private static final String KEY_REFRESH_KEY = "refresh_hotkey";
     private static final String KEY_ORIG_HOTKEY = "original_cycle_hotkey";
+    private static final String KEY_RETURN_CONTROLS = "return_controls_after_slider";
+    /** A glasses game was started from here and may still be running on the lower screen. */
+    private static final String KEY_GAME_ON_LOWER = "game_on_lower_screen";
     private static final int DEFAULT_RES_3D = 3;
     private static final int DEFAULT_RES_2D = 4;
     private static final int MAX_RES_CHOICE = 6;
@@ -166,6 +169,7 @@ public class MainActivity extends Activity {
     private MediaPlayer player;
     private TextView soundsButton;
     private TextView refreshKeyButton;
+    private TextView returnControlsButton;
     private TextView soundsFolderButton;
     private float pulseValue;
     /** Presses this soon after the screen comes up are leftovers (e.g. the A that opened the app). */
@@ -572,6 +576,17 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams rk = matchWrap();
         rk.setMargins(gap, gap, gap, 0);
         root.addView(refreshKeyButton, rk);
+        returnControlsButton = smallButton("");
+        returnControlsButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                boolean now = !prefs.getBoolean(KEY_RETURN_CONTROLS, true);
+                prefs.edit().putBoolean(KEY_RETURN_CONTROLS, now).apply();
+                refreshButtons();
+            }
+        });
+        LinearLayout.LayoutParams rc = matchWrap();
+        rc.setMargins(gap, gap, gap, 0);
+        root.addView(returnControlsButton, rc);
 
         root.addView(section("Resolution"), matchWrap());
         LinearLayout resRow = new LinearLayout(this);
@@ -710,6 +725,7 @@ public class MainActivity extends Activity {
                 ui.removeCallbacks(saveDepthSoon);
                 depthSavePending = false;
                 saveDepth(s.getProgress());
+                giveControlsBackToGame();
             }
         });
         LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -909,6 +925,8 @@ public class MainActivity extends Activity {
                 ? "Refresh button (3D only): " + keyName(refreshKey)
                   + "\nMove the depth slider, then press " + keyName(refreshKey) + " in the game to apply it"
                 : "Refresh button (3D only): not set\nPick a button that applies the depth slider mid-game");
+        returnControlsButton.setText("Give the controls back to the game after moving the slider: "
+                + (prefs.getBoolean(KEY_RETURN_CONTROLS, true) ? "ON" : "OFF"));
         int total = games == null ? 0 : games.size();
         int jingles = 0;
         int named = 0;
@@ -1360,6 +1378,7 @@ public class MainActivity extends Activity {
             ActivityOptions opts = ActivityOptions.makeBasic();
             opts.setLaunchDisplayId(Display.DEFAULT_DISPLAY);
             startActivity(cover, opts.toBundle());
+            prefs.edit().putBoolean(KEY_GAME_ON_LOWER, false).apply();
             status("Starting " + g.name + " in 2D on the Thor's screens."
                     + (fixed ? " (Removed its own screen settings so it uses Single Screen.)" : ""), GOOD);
         } catch (Exception e) {
@@ -1496,6 +1515,7 @@ public class MainActivity extends Activity {
             opts.setLaunchDisplayId(lower.getDisplayId());
             startActivity(cover, opts.toBundle());
 
+            prefs.edit().putBoolean(KEY_GAME_ON_LOWER, true).apply();
             String msg = "Starting " + g.name + " on the lower screen" + (stereo ? " in 3D" : "") + ".";
             if (fixed) msg += " (Removed its own screen settings so it follows the glasses setup.)";
             if (!prefs.getBoolean(KEY_SWAP_HINT, false)) {
@@ -1763,6 +1783,7 @@ public class MainActivity extends Activity {
             return;
         }
         closeAzahar();
+        prefs.edit().putBoolean(KEY_GAME_ON_LOWER, false).apply();
         status("2D is on. Games from here or from iiSU open on the Thor's screens.", GOOD);
         refresh();
     }
@@ -1812,6 +1833,28 @@ public class MainActivity extends Activity {
                 am.killBackgroundProcesses(p);
             } catch (Exception ignored) {
             }
+        }
+    }
+
+    // ---- handing the controls back to the game ---------------------------------------------
+
+    /**
+     * Touching this screen moves the Thor's controls here. After the depth slider, send them back
+     * to the game on the lower screen (by opening and closing an invisible screen there), so the
+     * refresh button goes straight to Azahar. The game pauses for a blink while that happens.
+     */
+    private void giveControlsBackToGame() {
+        if (!prefs.getBoolean(KEY_GAME_ON_LOWER, false) || !prefs.getBoolean(KEY_RETURN_CONTROLS, true)) return;
+        if (currentMode() != AzaharConfig.Mode.MODE_3D) return;
+        Display lower = screenState().lower;
+        if (lower == null) return;
+        try {
+            Intent i = new Intent(this, ReturnFocusActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+            ActivityOptions opts = ActivityOptions.makeCustomAnimation(this, 0, 0);
+            opts.setLaunchDisplayId(lower.getDisplayId());
+            startActivity(i, opts.toBundle());
+        } catch (Exception ignored) {
         }
     }
 
@@ -2019,7 +2062,10 @@ public class MainActivity extends Activity {
                 .setTitle("3D depth (0-255)")
                 .setView(box)
                 .setPositiveButton("Set", new DialogInterface.OnClickListener() {
-                    @Override public void onClick(DialogInterface d, int w) { applyTypedDepth(input); }
+                    @Override public void onClick(DialogInterface d, int w) {
+                        applyTypedDepth(input);
+                        giveControlsBackToGame();
+                    }
                 })
                 .setNegativeButton("Cancel", null)
                 .create();
