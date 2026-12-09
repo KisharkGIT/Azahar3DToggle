@@ -109,6 +109,8 @@ public class MainActivity extends Activity {
     /** With ACTION_PLAY_GLASSES: glasses if they're plugged in, otherwise 2D on the Thor. */
     static final String EXTRA_AUTO = "dev.mmrock9.azahar3dtoggle.AUTO";
     private static final String KEY_IISU_TREE = "iisu_tree";
+    /** iiSU's Auto entry with the glasses plugged in: true = always 3D, false = follow the 2D | 3D toggle. */
+    private static final String KEY_AUTO_GLASSES = "auto_3d_with_glasses";
     static final String EXTRA_URI = "game_uri";
     static final String EXTRA_NAME = "game_name";
     static final String EXTRA_PID = "game_pid";
@@ -946,6 +948,19 @@ public class MainActivity extends Activity {
             @Override public void onClick(View v) { addToIisu(); }
         });
         addRow(root, addIisu);
+        final boolean autoGlasses = prefs.getBoolean(KEY_AUTO_GLASSES, true);
+        TextView autoButton = smallButton("Auto 3D with the glasses: " + (autoGlasses ? "ON" : "OFF"));
+        autoButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                prefs.edit().putBoolean(KEY_AUTO_GLASSES, !autoGlasses).apply();
+                blip(UiSounds.MOVE);
+                buildUi();
+            }
+        });
+        addRow(root, autoButton);
+        root.addView(setupText(autoGlasses
+                ? "ON: games from iiSU play in 3D in the glasses whenever they're plugged in, and in 2D on the Thor when they aren't."
+                : "OFF: with the glasses plugged in, games from iiSU follow this app's 2D | 3D toggle. Without the glasses they always play in 2D on the Thor."), matchWrap());
         root.addView(setupText("Then in iiSU: highlight 3DS, press Select > Edit Console Settings > Emulator > "
                 + "Choose Emulator > \"" + IisuSetup.NAME + "\" > Summary > Update Console. Every 3DS game "
                 + "on iiSU's home page then starts through this app: Auto plays in 3D on the glasses when "
@@ -1399,8 +1414,9 @@ public class MainActivity extends Activity {
         final GameLibrary.Game g = found;
         ui.postDelayed(new Runnable() {
             @Override public void run() {
-                if (auto && screenState().glasses == null) launchGame(g, LAUNCH_2D);
-                else launchGame(g, LAUNCH_GLASSES);
+                if (!auto) launchGame(g, LAUNCH_GLASSES);
+                else if (screenState().glasses == null) launchGame(g, LAUNCH_2D);
+                else launchGame(g, prefs.getBoolean(KEY_AUTO_GLASSES, true) ? LAUNCH_GLASSES : LAUNCH_TOGGLE);
             }
         }, 400);
     }

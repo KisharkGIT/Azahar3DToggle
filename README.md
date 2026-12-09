@@ -91,7 +91,8 @@ user folder, so settings and saves are the same.
   entry next to Azahar's in iiSU's `Emuladores/emuladores.json` (originals kept as `.bak`). Pick it for
   3DS in iiSU (Select > Edit Console Settings > Emulator), and every 3DS game in iiSU starts through
   this app: **Auto** (`.PlayAuto`) plays in the glasses in 3D when they're plugged in and in 2D on the
-  Thor when not; **Always in the glasses** (`.PlayInGlassesActivity`) forces 3D. Other frontends: the
+  Thor when not (turn **Auto 3D with the glasses** off in Settings > Games to have it follow the app's
+  2D | 3D toggle while the glasses are plugged in); **Always in the glasses** (`.PlayInGlassesActivity`) forces 3D. Other frontends: the
   same activities take the game file as ACTION_VIEW data, like Azahar.
 - **Notices when Azahar closes:** with Android's Usage access turned on for the app, closing Azahar
   yourself takes the app back to your games.
