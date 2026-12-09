@@ -175,7 +175,16 @@ public class MainActivity extends Activity {
         titleRow.setGravity(Gravity.BOTTOM);
         titleRow.addView(text("Azahar 3D Toggle", 22, TEXT, true), wrap());
         versionLine = text("", 13, SUBTEXT, false);
-        versionLine.setPadding(dp(10), 0, 0, dp(3));
+        versionLine.setPadding(dp(10), dp(4), dp(10), dp(6));
+        versionLine.setFocusable(true);
+        versionLine.setClickable(true);
+        versionLine.setBackground(focusOnlyBackground());
+        versionLine.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                manualCheck = true;
+                checkForUpdate(true);
+            }
+        });
         titleRow.addView(versionLine, wrap());
         root.addView(titleRow, wrap());
 
@@ -820,6 +829,8 @@ public class MainActivity extends Activity {
         }
     }
 
+    private boolean manualCheck;
+
     private void checkForUpdate(boolean force) {
         long now = System.currentTimeMillis();
         if (!force && now - lastUpdateCheck < UPDATE_CHECK_INTERVAL_MS) {
@@ -833,6 +844,7 @@ public class MainActivity extends Activity {
             @Override public void run() {
                 Updater.Release found = null;
                 String note;
+                String error = null;
                 try {
                     Updater.Release r = Updater.fetchLatest();
                     if (r != null && Updater.compareVersions(r.version, installedVersion()) > 0) {
@@ -843,14 +855,24 @@ public class MainActivity extends Activity {
                     }
                 } catch (Exception e) {
                     note = "couldn't check for updates";
+                    error = e.getMessage();
+                    lastUpdateCheck = 0; // try again next time the app opens
                 }
                 final Updater.Release result = found;
                 final String finalNote = note;
+                final String finalError = error;
                 ui.post(new Runnable() {
                     @Override public void run() {
                         availableUpdate = result;
                         updateCheckNote = finalNote;
                         showUpdateState();
+                        if (finalError != null) {
+                            status("Couldn't check for updates (" + finalError
+                                    + "). Press the version number to try again.", WARN);
+                        } else if (manualCheck) {
+                            status(result == null ? "You're on the latest version." : "Update found.", GOOD);
+                        }
+                        manualCheck = false;
                     }
                 });
             }

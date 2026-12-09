@@ -14,7 +14,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
 import java.net.URL;
+import java.net.URLDecoder;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 
 /**
@@ -27,6 +30,9 @@ final class Updater {
     static final String REPO = "Azahar3DToggle";
     static final String LATEST_URL =
             "https://api.github.com/repos/" + OWNER + "/" + REPO + "/releases/latest";
+    /** Redirects to /releases/tag/<tag>; not subject to the API's 60-requests-an-hour limit. */
+    static final String LATEST_PAGE =
+            "https://github.com/" + OWNER + "/" + REPO + "/releases/latest";
     static final String ACTION_INSTALL_STATUS = "dev.mmrock9.azahar3dtoggle.INSTALL_STATUS";
 
     private Updater() {}
@@ -41,13 +47,59 @@ final class Updater {
         void onProgress(int percent);
     }
 
-    /** Blocking network call. Returns null when the repo has no published release with an APK. */
+    /**
+     * Blocking network call. Returns null when the repo has no published release.
+     *
+     * Asks github.com's "latest release" page first and reads where it redirects, because the
+     * GitHub API allows only 60 unauthenticated requests an hour per network address, which a
+     * busy shared network (a dorm, say) uses up. The API is the fallback.
+     */
     static Release fetchLatest() throws Exception {
+        try {
+            return fetchViaRedirect();
+        } catch (Exception first) {
+            try {
+                return fetchViaApi();
+            } catch (Exception second) {
+                throw new IOException(describe(first) + "; " + describe(second));
+            }
+        }
+    }
+
+    private static Release fetchViaRedirect() throws IOException {
+        HttpURLConnection c = open(LATEST_PAGE);
+        c.setInstanceFollowRedirects(false);
+        c.setRequestMethod("HEAD");
+        int code = c.getResponseCode();
+        if (code < 300 || code >= 400) throw new IOException("github.com answered " + code);
+        String location = c.getHeaderField("Location");
+        c.disconnect();
+        int at = location == null ? -1 : location.lastIndexOf("/releases/tag/");
+        if (at < 0) return null; // no releases yet: GitHub sends you to the releases list
+        String tag = URLDecoder.decode(location.substring(at + "/releases/tag/".length()), "UTF-8");
+        Release r = new Release();
+        r.version = stripV(tag);
+        // The release workflow always names the asset Azahar3DToggle-<versionName>.apk
+        r.apkUrl = "https://github.com/" + OWNER + "/" + REPO + "/releases/download/"
+                + tag + "/Azahar3DToggle-" + r.version + ".apk";
+        r.size = -1;
+        return r.version.isEmpty() ? null : r;
+    }
+
+    private static String describe(Exception e) {
+        if (e instanceof UnknownHostException) return "no internet connection";
+        if (e instanceof SocketTimeoutException) return "timed out";
+        String m = e.getMessage();
+        return m == null ? e.getClass().getSimpleName() : m;
+    }
+
+    private static Release fetchViaApi() throws Exception {
         HttpURLConnection c = open(LATEST_URL);
         c.setRequestProperty("Accept", "application/vnd.github+json");
         int code = c.getResponseCode();
         if (code == 404) return null;
-        if (code != 200) throw new IOException("GitHub answered " + code);
+        if (code == 403 || code == 429) throw new IOException("GitHub's update limit for this network was reached");
+        if (code != 200) throw new IOException("GitHub API answered " + code);
         JSONObject o;
         try (InputStream in = c.getInputStream()) {
             o = new JSONObject(readAll(in));
