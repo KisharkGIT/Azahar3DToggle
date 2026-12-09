@@ -30,6 +30,8 @@ import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.hardware.display.DisplayManager;
+import android.media.AudioAttributes;
+import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -83,6 +85,10 @@ public class MainActivity extends Activity {
 
     private static final int REQ_PICK_FOLDER = 1;
     private static final int REQ_PICK_GAMES = 2;
+    private static final int REQ_PICK_SOUNDS = 3;
+    private static final String KEY_SOUNDS = "selection_sounds";
+    private static final String KEY_SOUNDS_FOLDER = "sounds_folder";
+    private static final long SOUND_DELAY_MS = 350;
     private static final String PREFS = "toggle";
     private static final String KEY_TREE = "tree_uri";
     private static final String KEY_GAME_FOLDERS = "game_folders";
@@ -139,6 +145,7 @@ public class MainActivity extends Activity {
     private static long lastScan;
     private static boolean scanning;
     private static String selectedUri;
+    private static Map<String, String> folderSounds = new HashMap<>();
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Map<String, Bitmap> icons = new HashMap<>();
@@ -165,6 +172,9 @@ public class MainActivity extends Activity {
     private TextView selPublisher;
     private TextView startButton;
     private ValueAnimator pulse;
+    private MediaPlayer player;
+    private TextView soundsButton;
+    private TextView soundsFolderButton;
     private float pulseValue;
     private LinearLayout emptyBox;
     private TextView emptyText;
@@ -239,6 +249,7 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         stopPulse();
+        stopSound();
         if (depthSavePending) {
             ui.removeCallbacks(saveDepthSoon);
             depthSavePending = false;
@@ -254,6 +265,7 @@ public class MainActivity extends Activity {
             startPulse();
         } else {
             stopPulse();
+            stopSound();
         }
     }
 
@@ -416,7 +428,9 @@ public class MainActivity extends Activity {
         grid.setAdapter(adapter);
         grid.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
+                if (position == selectedPos) return;
                 selectGame(position, false);
+                playSelectSound();
             }
             @Override public void onNothingSelected(AdapterView<?> parent) {}
         });
@@ -425,6 +439,7 @@ public class MainActivity extends Activity {
                 // Like a 3DS: the first tap picks the game, the second opens it. A opens right away.
                 if (grid.isInTouchMode() && position != selectedPos) {
                     selectGame(position, false);
+                    playSelectSound();
                 } else {
                     selectGame(position, false);
                     launchGame(adapter.getItem(position));
@@ -579,6 +594,25 @@ public class MainActivity extends Activity {
         });
         addPair(folderRow, addGames, folderButton, true);
         root.addView(folderRow, matchWrap());
+
+        // Sounds
+        root.addView(section("Sounds"), matchWrap());
+        LinearLayout soundRow = new LinearLayout(this);
+        soundsButton = smallButton("");
+        soundsButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                boolean now = !prefs.getBoolean(KEY_SOUNDS, true);
+                prefs.edit().putBoolean(KEY_SOUNDS, now).apply();
+                if (!now) stopSound();
+                refreshButtons();
+            }
+        });
+        soundsFolderButton = smallButton("");
+        soundsFolderButton.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { soundsFolderMenu(); }
+        });
+        addPair(soundRow, soundsButton, soundsFolderButton, true);
+        root.addView(soundRow, matchWrap());
 
         // Screens and Azahar
         root.addView(section("Screens and Azahar"), matchWrap());
@@ -869,6 +903,12 @@ public class MainActivity extends Activity {
         res3dButton.setText("Glasses: " + Screens.resolutionLabel(prefs.getInt(KEY_RES_3D, DEFAULT_RES_3D)));
         res2dButton.setText("Thor 2D: " + Screens.resolutionLabel(prefs.getInt(KEY_RES_2D, DEFAULT_RES_2D)));
         thorButton.setText(thorLabel());
+        soundsButton.setText("Sound when a game is selected: "
+                + (prefs.getBoolean(KEY_SOUNDS, true) ? "ON" : "OFF"));
+        String sf = prefs.getString(KEY_SOUNDS_FOLDER, null);
+        soundsFolderButton.setText(sf == null
+                ? "Sounds folder: none (uses each game's own 3DS jingle)"
+                : "Sounds folder: " + prettyFolder(Uri.parse(sf)) + " (" + folderSounds.size() + " sounds)");
         fixAtLaunchButton.setText("Ignore each game's own screen settings when starting: "
                 + (prefs.getBoolean(KEY_FIX_AT_LAUNCH, true) ? "ON" : "OFF"));
         if (overrideCount > 0) {
@@ -935,15 +975,21 @@ public class MainActivity extends Activity {
         if (scanning) return;
         scanning = true;
         lastScan = System.currentTimeMillis();
+        String sf = prefs.getString(KEY_SOUNDS_FOLDER, null);
+        final Uri soundsFolder = sf == null ? null : Uri.parse(sf);
         showGames();
         final Context app = getApplicationContext();
         new Thread(new Runnable() {
             @Override public void run() {
                 final List<GameLibrary.Game> found = GameLibrary.scan(app, folders);
+                final Map<String, String> sounds = soundsFolder == null
+                        ? new HashMap<String, String>() : GameLibrary.scanSounds(app, soundsFolder);
                 ui.post(new Runnable() {
                     @Override public void run() {
                         scanning = false;
                         games = found;
+                        folderSounds = sounds;
+                        refreshButtons();
                         icons.clear();
                         showGames();
                     }
@@ -1050,6 +1096,71 @@ public class MainActivity extends Activity {
             }
         });
         pulse.start();
+    }
+
+    // ---- selection sounds (the game's own 3DS jingle, or a file from the sounds folder) ------
+
+    private final Runnable playSoon = new Runnable() {
+        @Override public void run() {
+            if (games == null || selectedPos < 0 || selectedPos >= games.size()) return;
+            GameLibrary.Game g = games.get(selectedPos);
+            String fromFolder = GameLibrary.findSound(folderSounds, g);
+            if (fromFolder == null && g.soundPath == null) return;
+            final MediaPlayer mp = new MediaPlayer();
+            try {
+                mp.setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_GAME)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build());
+                if (fromFolder != null) {
+                    mp.setDataSource(MainActivity.this, Uri.parse(fromFolder));
+                } else {
+                    mp.setDataSource(g.soundPath);
+                }
+                mp.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                    @Override public void onPrepared(MediaPlayer m) {
+                        if (player == m) m.start();
+                    }
+                });
+                mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                    @Override public void onCompletion(MediaPlayer m) {
+                        if (player == m) player = null;
+                        m.release();
+                    }
+                });
+                mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                    @Override public boolean onError(MediaPlayer m, int what, int extra) {
+                        if (player == m) player = null;
+                        m.release();
+                        return true;
+                    }
+                });
+                player = mp;
+                mp.prepareAsync();
+            } catch (Exception e) {
+                if (player == mp) player = null;
+                mp.release();
+            }
+        }
+    };
+
+    private void playSelectSound() {
+        stopSound();
+        if (!prefs.getBoolean(KEY_SOUNDS, true)) return;
+        ui.postDelayed(playSoon, SOUND_DELAY_MS);
+    }
+
+    private void stopSound() {
+        ui.removeCallbacks(playSoon);
+        MediaPlayer mp = player;
+        player = null;
+        if (mp != null) {
+            try {
+                mp.stop();
+            } catch (Exception ignored) {
+            }
+            mp.release();
+        }
     }
 
     private void stopPulse() {
@@ -1185,6 +1296,7 @@ public class MainActivity extends Activity {
     // ---- starting a game in 3D --------------------------------------------------------------
 
     private void launchGame(final GameLibrary.Game g) {
+        stopSound();
         if (!hasFolderAccess()) {
             status("First choose your Azahar folder (Settings ⚙ > Azahar folder).", WARN);
             showSettings(true);
@@ -2386,6 +2498,45 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void soundsFolderMenu() {
+        final String sf = prefs.getString(KEY_SOUNDS_FOLDER, null);
+        if (sf == null) {
+            pickSoundsFolder();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Sounds folder")
+                .setMessage(prettyFolder(Uri.parse(sf)) + "\n\nA sound file plays when its name matches "
+                        + "the game's file name, the game's title or its title ID (e.g. \"Super Mario "
+                        + "3D Land.mp3\"), or when it sits in a folder named after the game. Games "
+                        + "without one play their own 3DS jingle.")
+                .setPositiveButton("Choose another", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) { pickSoundsFolder(); }
+                })
+                .setNeutralButton("Stop using it", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface d, int w) {
+                        prefs.edit().remove(KEY_SOUNDS_FOLDER).apply();
+                        folderSounds = new HashMap<>();
+                        refreshButtons();
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void pickSoundsFolder() {
+        status("Choose the folder with your game sound files (subfolders are included).", SUBTEXT);
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        try {
+            startActivityForResult(i, REQ_PICK_SOUNDS);
+        } catch (Exception e) {
+            status("This device has no folder picker: " + e.getMessage(), BAD);
+        }
+    }
+
     private void confirmRemoveFolder(final Uri folder) {
         new AlertDialog.Builder(this)
                 .setTitle("Remove this games folder?")
@@ -2415,12 +2566,28 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != REQ_PICK_FOLDER && requestCode != REQ_PICK_GAMES) return;
+        if (requestCode != REQ_PICK_FOLDER && requestCode != REQ_PICK_GAMES
+                && requestCode != REQ_PICK_SOUNDS) return;
         if (resultCode != RESULT_OK || data == null || data.getData() == null) {
             status("No folder chosen.", WARN);
             return;
         }
         Uri tree = data.getData();
+        if (requestCode == REQ_PICK_SOUNDS) {
+            try {
+                getContentResolver().takePersistableUriPermission(tree,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception e) {
+                status("Android didn't allow access to that folder: " + e.getMessage(), BAD);
+                return;
+            }
+            prefs.edit().putString(KEY_SOUNDS_FOLDER, tree.toString()).apply();
+            status("Sounds folder set to " + prettyFolder(tree) + ". Matching sounds to games…", GOOD);
+            refreshButtons();
+            scanning = false;
+            rescan();
+            return;
+        }
         if (requestCode == REQ_PICK_GAMES) {
             try {
                 getContentResolver().takePersistableUriPermission(tree,

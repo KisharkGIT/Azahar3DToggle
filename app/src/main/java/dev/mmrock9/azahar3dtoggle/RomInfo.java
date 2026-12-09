@@ -26,6 +26,8 @@ final class RomInfo {
     String publisher;  // null when the file doesn't say
     long programId;    // 0 when unknown
     int[] icon;        // ICON_SIZE * ICON_SIZE ARGB pixels, or null
+    long bannerOffset; // where the HOME Menu banner (with its jingle) sits in the file, or 0
+    int bannerSize;
 
     private RomInfo() {}
 
@@ -87,13 +89,17 @@ final class RomInfo {
         for (int i = 0; i < 10; i++) {
             int e = i * 16;
             String name = ascii(eh, e, 8);
+            long off = u32(eh, e + 8);
+            long size = u32(eh, e + 12);
             if (name.equals("icon")) {
-                long off = u32(eh, e + 8);
-                long size = u32(eh, e + 12);
                 if (size >= SMDH_SIZE) {
                     readSmdh(readFully(src, exefs + 0x200 + off, SMDH_SIZE), info);
                 }
-                return;
+            } else if (name.equals("banner")) {
+                if (size > 0x88 && size <= MAX_BANNER) {
+                    info.bannerOffset = exefs + 0x200 + off;
+                    info.bannerSize = (int) size;
+                }
             }
         }
     }
@@ -108,6 +114,170 @@ final class RomInfo {
         if (smdhOff > 0 && smdhSize >= SMDH_SIZE) {
             readSmdh(readFully(src, smdhOff, SMDH_SIZE), info);
         }
+    }
+
+    // ---- banner jingle (CBMD + CWAV) -------------------------------------------------------
+
+    static final int MAX_BANNER = 4 * 1024 * 1024;
+
+    /** Decoded jingle: interleaved 16-bit samples. */
+    static final class Sound {
+        int sampleRate;
+        int channels;
+        short[] pcm;
+    }
+
+    /** Reads the banner block from the game file (offset/size from parse()). */
+    static byte[] readBanner(Source src, RomInfo info) throws IOException {
+        if (info.bannerOffset <= 0 || info.bannerSize <= 0) return null;
+        return readFully(src, info.bannerOffset, info.bannerSize);
+    }
+
+    /** The short sound a 3DS plays when the game is selected, or null if there isn't one. */
+    static Sound jingle(byte[] banner) {
+        try {
+            if (banner == null || !magic(banner, 0, "CBMD")) return null;
+            int cwav = (int) u32(banner, 0x84);
+            if (cwav <= 0 || cwav + 0x40 > banner.length) return null;
+            return decodeCwav(banner, cwav);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static final int MAX_SECONDS = 20;
+
+    static Sound decodeCwav(byte[] b, int base) {
+        if (!magic(b, base, "CWAV")) return null;
+        if (u16(b, base + 4) != 0xFEFF) return null; // little-endian only (3DS)
+        int infoOff = -1;
+        int dataOff = -1;
+        int blocks = u16(b, base + 0x10);
+        for (int i = 0; i < blocks && i < 4; i++) {
+            int ref = base + 0x14 + i * 12;
+            int type = u16(b, ref);
+            int off = (int) u32(b, ref + 4);
+            if (type == 0x7000) infoOff = base + off;
+            if (type == 0x7001) dataOff = base + off;
+        }
+        if (infoOff < 0 || dataOff < 0 || !magic(b, infoOff, "INFO") || !magic(b, dataOff, "DATA")) return null;
+        int encoding = b[infoOff + 8] & 0xFF;
+        int rate = (int) u32(b, infoOff + 0x0C);
+        int frames = (int) u32(b, infoOff + 0x14);
+        int table = infoOff + 0x1C;
+        int channels = (int) u32(b, table);
+        if (rate <= 0 || rate > 96000 || channels < 1 || channels > 2 || frames <= 0) return null;
+        frames = Math.min(frames, rate * MAX_SECONDS);
+        int dataStart = dataOff + 8;
+
+        Sound out = new Sound();
+        out.sampleRate = rate;
+        out.channels = channels;
+        out.pcm = new short[frames * channels];
+        for (int ch = 0; ch < channels; ch++) {
+            int chInfo = table + (int) u32(b, table + 4 + ch * 8 + 4);
+            int samples = dataStart + (int) u32(b, chInfo + 4);
+            if (encoding == 2) { // DSP ADPCM
+                int adpcm = chInfo + (int) u32(b, chInfo + 8 + 4);
+                short[] coefs = new short[16];
+                for (int i = 0; i < 16; i++) coefs[i] = (short) u16(b, adpcm + i * 2);
+                decodeDsp(b, samples, coefs, frames, out.pcm, ch, channels);
+            } else if (encoding == 1) { // PCM16
+                for (int i = 0; i < frames; i++) {
+                    int p = samples + i * 2;
+                    if (p + 1 >= b.length) break;
+                    out.pcm[i * channels + ch] = (short) u16(b, p);
+                }
+            } else if (encoding == 0) { // PCM8
+                for (int i = 0; i < frames; i++) {
+                    int p = samples + i;
+                    if (p >= b.length) break;
+                    out.pcm[i * channels + ch] = (short) (b[p] << 8);
+                }
+            } else {
+                return null; // IMA ADPCM: not used by banners in practice
+            }
+        }
+        return out;
+    }
+
+    /** Nintendo DSP ADPCM: 8-byte frames, each a header byte and 14 four-bit samples. */
+    static void decodeDsp(byte[] b, int start, short[] coefs, int samples, short[] out, int ch, int channels) {
+        int hist1 = 0;
+        int hist2 = 0;
+        int done = 0;
+        int pos = start;
+        while (done < samples && pos < b.length) {
+            int header = b[pos] & 0xFF;
+            int scale = 1 << (header & 0x0F);
+            int pred = (header >> 4) & 0x07;
+            int c1 = coefs[pred * 2];
+            int c2 = coefs[pred * 2 + 1];
+            for (int i = 0; i < 14 && done < samples; i++) {
+                int byteIndex = pos + 1 + i / 2;
+                if (byteIndex >= b.length) return;
+                int nibble = (i % 2 == 0) ? (b[byteIndex] >> 4) & 0x0F : b[byteIndex] & 0x0F;
+                if (nibble >= 8) nibble -= 16;
+                int sample = ((nibble * scale) << 11) + 1024 + c1 * hist1 + c2 * hist2;
+                sample >>= 11;
+                if (sample > 32767) sample = 32767;
+                if (sample < -32768) sample = -32768;
+                out[done * channels + ch] = (short) sample;
+                hist2 = hist1;
+                hist1 = sample;
+                done++;
+            }
+            pos += 8;
+        }
+    }
+
+    /** A playable .wav file of the sound. */
+    static byte[] toWav(Sound s) {
+        int dataBytes = s.pcm.length * 2;
+        byte[] w = new byte[44 + dataBytes];
+        putAscii(w, 0, "RIFF");
+        put32(w, 4, 36 + dataBytes);
+        putAscii(w, 8, "WAVE");
+        putAscii(w, 12, "fmt ");
+        put32(w, 16, 16);
+        put16(w, 20, 1);
+        put16(w, 22, s.channels);
+        put32(w, 24, s.sampleRate);
+        put32(w, 28, s.sampleRate * s.channels * 2);
+        put16(w, 32, s.channels * 2);
+        put16(w, 34, 16);
+        putAscii(w, 36, "data");
+        put32(w, 40, dataBytes);
+        for (int i = 0; i < s.pcm.length; i++) put16(w, 44 + i * 2, s.pcm[i]);
+        return w;
+    }
+
+    private static void putAscii(byte[] b, int off, String s) {
+        for (int i = 0; i < s.length(); i++) b[off + i] = (byte) s.charAt(i);
+    }
+
+    private static void put16(byte[] b, int off, int v) {
+        b[off] = (byte) v;
+        b[off + 1] = (byte) (v >> 8);
+    }
+
+    private static void put32(byte[] b, int off, long v) {
+        for (int i = 0; i < 4; i++) b[off + i] = (byte) (v >> (8 * i));
+    }
+
+    // ---- matching sound files to games ----------------------------------------------------
+
+    /** "Super Mario 3D Land (USA) [b].mp3" -> "supermario3dland" (lower case, no tags or symbols). */
+    static String matchKey(String name) {
+        String base = name;
+        int dot = base.lastIndexOf('.');
+        if (dot > 0 && base.length() - dot <= 5) base = base.substring(0, dot);
+        base = base.replaceAll("\\([^)]*\\)|\\[[^\\]]*\\]", " ");
+        StringBuilder sb = new StringBuilder();
+        for (char c : base.toLowerCase(Locale.ROOT).toCharArray()) {
+            if (Character.isLetterOrDigit(c)) sb.append(c);
+        }
+        return sb.toString();
     }
 
     // ---- SMDH (name + icon block) ---------------------------------------------------------

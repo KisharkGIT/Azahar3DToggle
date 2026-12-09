@@ -41,6 +41,7 @@ final class GameLibrary {
         String publisher; // from the game, or null
         long programId;   // 0 when unknown
         String iconPath;  // PNG in app storage, or null
+        String soundPath; // the game's own 3DS jingle as a WAV in app storage, or null
         long size;
         long modified;
     }
@@ -88,7 +89,8 @@ final class GameLibrary {
                 g.name = o.optString("name", RomInfo.nameFromFile(g.fileName));
                 g.programId = o.optLong("pid", 0);
                 g.publisher = o.has("pub") ? o.optString("pub", "") : null;
-                if (!o.has("pub")) g.size = -9; // cached by an older version: read the file again
+                g.soundPath = o.has("snd") && !o.getString("snd").isEmpty() ? o.getString("snd") : null;
+                if (!o.has("pub") || !o.has("snd")) g.size = -9; // cached by an older version: read again
                 g.iconPath = o.has("icon") ? o.getString("icon") : null;
                 g.size = o.optLong("size", -1);
                 g.modified = o.optLong("mod", -1);
@@ -109,6 +111,7 @@ final class GameLibrary {
                 o.put("name", g.name);
                 o.put("pid", g.programId);
                 o.put("pub", g.publisher == null ? "" : g.publisher);
+                o.put("snd", g.soundPath == null ? "" : g.soundPath);
                 if (g.iconPath != null) o.put("icon", g.iconPath);
                 o.put("size", g.size);
                 o.put("mod", g.modified);
@@ -207,18 +210,25 @@ final class GameLibrary {
         g.name = RomInfo.nameFromFile(fileName);
 
         RomInfo info = null;
+        RomInfo.Sound jingle = null;
         try (ParcelFileDescriptor pfd = cr.openFileDescriptor(doc, "r")) {
             if (pfd != null) {
                 final FileChannel ch = new FileInputStream(pfd.getFileDescriptor()).getChannel();
-                info = RomInfo.parse(new RomInfo.Source() {
+                RomInfo.Source source = new RomInfo.Source() {
                     @Override public int read(long pos, byte[] buf, int off, int len) throws IOException {
                         return ch.read(ByteBuffer.wrap(buf, off, len), pos);
                     }
-                }, fileName);
+                };
+                info = RomInfo.parse(source, fileName);
+                try {
+                    jingle = RomInfo.jingle(RomInfo.readBanner(source, info));
+                } catch (Exception ignored) {
+                }
                 ch.close();
             }
         } catch (Exception ignored) {
         }
+        if (jingle != null) g.soundPath = saveSound(ctx, doc.toString(), jingle);
         if (info != null) {
             if (info.title != null && !info.title.isEmpty()) g.name = info.title;
             g.programId = info.programId;
@@ -226,6 +236,86 @@ final class GameLibrary {
             if (info.icon != null) g.iconPath = saveIcon(ctx, doc.toString(), info.icon);
         }
         return g;
+    }
+
+    private static String saveSound(Context ctx, String key, RomInfo.Sound sound) {
+        try {
+            File dir = new File(ctx.getFilesDir(), "sounds");
+            dir.mkdirs();
+            File f = new File(dir, Integer.toHexString(key.hashCode()) + ".wav");
+            try (FileOutputStream out = new FileOutputStream(f)) {
+                out.write(RomInfo.toWav(sound));
+            }
+            return f.getAbsolutePath();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    // ---- sound files from a folder (e.g. the ones set up for iiSU) --------------------------
+
+    private static final Set<String> SOUND_EXTENSIONS = new HashSet<>(java.util.Arrays.asList(
+            "mp3", "ogg", "oga", "opus", "wav", "m4a", "aac", "flac"));
+
+    /** Sound files in a folder, keyed by RomInfo.matchKey of their name (and of their folder). */
+    static Map<String, String> scanSounds(Context ctx, Uri tree) {
+        Map<String, String> out = new HashMap<>();
+        try {
+            walkSounds(ctx.getContentResolver(), tree, DocumentsContract.getTreeDocumentId(tree), null, 0, out);
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    private static void walkSounds(ContentResolver cr, Uri tree, String parentId, String parentName,
+                                   int depth, Map<String, String> out) {
+        if (depth > 4) return;
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId);
+        String[] cols = {
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+        };
+        List<String[]> folders = new ArrayList<>();
+        try (Cursor c = cr.query(children, cols, null, null, null)) {
+            if (c == null) return;
+            while (c.moveToNext()) {
+                String id = c.getString(0);
+                String name = c.getString(1);
+                String mime = c.getString(2);
+                if (id == null || name == null) continue;
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                    folders.add(new String[] {id, name});
+                    continue;
+                }
+                if (!SOUND_EXTENSIONS.contains(RomInfo.extension(name))) continue;
+                String uri = DocumentsContract.buildDocumentUriUsingTree(tree, id).toString();
+                String key = RomInfo.matchKey(name);
+                if (!key.isEmpty() && !out.containsKey(key)) out.put(key, uri);
+                // e.g. "Super Mario 3D Land/soundbite.mp3"
+                if (parentName != null) {
+                    String folderKey = RomInfo.matchKey(parentName + ".x");
+                    if (!folderKey.isEmpty() && !out.containsKey(folderKey)) out.put(folderKey, uri);
+                }
+            }
+        } catch (Exception ignored) {
+            return;
+        }
+        for (String[] f : folders) walkSounds(cr, tree, f[0], f[1], depth + 1, out);
+    }
+
+    /** The sound file for a game, matched by its file name, its title or its title ID. */
+    static String findSound(Map<String, String> sounds, Game g) {
+        if (sounds == null || sounds.isEmpty()) return null;
+        String[] keys = {
+                RomInfo.matchKey(g.fileName),
+                RomInfo.matchKey(g.name + ".x"),
+                g.programId != 0 ? RomInfo.titleIdHex(g.programId).toLowerCase(Locale.ROOT) : ""
+        };
+        for (String k : keys) {
+            if (!k.isEmpty() && sounds.containsKey(k)) return sounds.get(k);
+        }
+        return null;
     }
 
     private static String saveIcon(Context ctx, String key, int[] pixels) {
