@@ -87,6 +87,10 @@ user folder, so settings and saves are the same.
 
 ## Notes
 
+- **Getting started:** the first time the app opens it walks through everything it needs (Azahar
+  folder, games, screens, glasses picture and layout, depth, refresh button, sounds, start mode).
+  Settings > "Run Getting started again" brings it back.
+
 - **Home page:** add your games folder in Settings (cog, or Start). The **2D | 3D** toggle at the
   top left picks how games start: 3D opens the game on the Thor's lower screen with the top screen
   in the glasses (it waits for the glasses to be in 3D), 2D opens it normally on the Thor's screens.

@@ -147,6 +147,10 @@ public class MainActivity extends Activity {
     private boolean ignoreSeek;
     private boolean depthSavePending;
     private boolean showingSettings;
+    private boolean showingSetup;
+    private int setupStep;
+    private static final String KEY_SETUP_DONE = "setup_done";
+    private static final int SETUP_LAST = 9;
     private int pendingDepth;
 
     // Views (rebuilt with the screen)
@@ -209,6 +213,11 @@ public class MainActivity extends Activity {
         buildUi();
         handleInstallStatus(getIntent());
         forgetThorSwitch();
+        if (!prefs.getBoolean(KEY_SETUP_DONE, false)) {
+            showingSetup = true;
+            setupStep = 0;
+            buildUi();
+        }
     }
 
     /** 1.7-2.0 could learn the Thor's screen-off switch; that's gone, so drop what it saved. */
@@ -270,7 +279,14 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (showingSettings) {
+        if (showingSetup) {
+            if (setupStep > 0) {
+                setupStep--;
+                buildUi();
+            } else {
+                leaveSetup();
+            }
+        } else if (showingSettings) {
             showSettings(false);
         } else {
             super.onBackPressed();
@@ -280,6 +296,7 @@ public class MainActivity extends Activity {
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_BUTTON_START || keyCode == KeyEvent.KEYCODE_MENU) {
+            if (showingSetup) return true;
             showSettings(!showingSettings);
             return true;
         }
@@ -293,7 +310,7 @@ public class MainActivity extends Activity {
         depthValues.clear();
         statusLines.clear();
         updateBars.clear();
-        setContentView(showingSettings ? buildSettings() : buildHome());
+        setContentView(showingSetup ? buildSetup() : showingSettings ? buildSettings() : buildHome());
         showUpdateState();
         if (lastStatus != null) status(lastStatus, lastStatusColor);
     }
@@ -519,6 +536,14 @@ public class MainActivity extends Activity {
         bar.addView(versionLine, wrap());
         root.addView(bar, matchWrap());
 
+        TextView again = smallButton("Run Getting started again (sets up everything step by step)");
+        again.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { startSetup(); }
+        });
+        LinearLayout.LayoutParams ag = matchWrap();
+        ag.setMargins(gap, gap, gap, 0);
+        root.addView(again, ag);
+
         TextView update = smallButton("");
         update.setTextColor(BG);
         update.setTypeface(Typeface.DEFAULT_BOLD);
@@ -690,6 +715,419 @@ public class MainActivity extends Activity {
         scroll.addView(root, new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return scroll;
+    }
+
+    // ---- Getting started ----------------------------------------------------------------------
+
+    private void startSetup() {
+        showingSettings = false;
+        showingSetup = true;
+        setupStep = 0;
+        buildUi();
+    }
+
+    private void leaveSetup() {
+        showingSetup = false;
+        showingSettings = false;
+        buildUi();
+        refresh();
+    }
+
+    private void finishSetup() {
+        prefs.edit().putBoolean(KEY_SETUP_DONE, true).apply();
+        leaveSetup();
+        status("All set. Pick a game to play.", GOOD);
+        if (System.currentTimeMillis() - lastScan > RESCAN_INTERVAL_MS) rescan();
+    }
+
+    private View buildSetup() {
+        int gap = dp(6);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(24), dp(14), dp(24), dp(14));
+
+        // Header: title and progress dots
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(text("Getting started", 22, TEXT, true),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout dots = new LinearLayout(this);
+        for (int i = 0; i <= SETUP_LAST; i++) {
+            View d = new View(this);
+            GradientDrawable g = new GradientDrawable();
+            g.setShape(GradientDrawable.OVAL);
+            g.setColor(i == setupStep ? ACCENT_3D : i < setupStep ? 0xFF4F6B80 : BORDER);
+            d.setBackground(g);
+            LinearLayout.LayoutParams dl = new LinearLayout.LayoutParams(dp(9), dp(9));
+            dl.setMargins(dp(3), 0, dp(3), 0);
+            dots.addView(d, dl);
+        }
+        head.addView(dots, wrap());
+        root.addView(head, matchWrap());
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(0, dp(12), 0, dp(12));
+        boolean ready = setupBody(body);
+        root.addView(body, matchWrap());
+
+        // Footer: Back / Next
+        LinearLayout foot = new LinearLayout(this);
+        foot.setOrientation(LinearLayout.HORIZONTAL);
+        foot.setGravity(Gravity.CENTER_VERTICAL);
+        TextView back = smallButton(setupStep == 0 ? "Skip setup" : "‹ Back");
+        back.setMinWidth(dp(120));
+        back.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (setupStep == 0) {
+                    prefs.edit().putBoolean(KEY_SETUP_DONE, true).apply();
+                    leaveSetup();
+                    status("Setup skipped. You can run it any time from Settings.", SUBTEXT);
+                } else {
+                    setupStep--;
+                    buildUi();
+                }
+            }
+        });
+        foot.addView(back, wrap());
+        View spacer = new View(this);
+        foot.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        String nextLabel = setupStep == 0 ? "Let's go  ›"
+                : setupStep == SETUP_LAST ? "Finish"
+                : ready ? "Next  ›" : "Skip this step  ›";
+        TextView next = smallButton(nextLabel);
+        next.setMinWidth(dp(150));
+        next.setTypeface(Typeface.DEFAULT_BOLD);
+        if (ready || setupStep == 0 || setupStep == SETUP_LAST) {
+            next.setTextColor(BG);
+            next.setBackground(cardBackgroundFilled(ACCENT_3D));
+        }
+        next.setFocusedByDefault(true);
+        next.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (setupStep == SETUP_LAST) {
+                    finishSetup();
+                } else {
+                    setupStep++;
+                    buildUi();
+                }
+            }
+        });
+        foot.addView(next, wrap());
+        root.addView(foot, matchWrap());
+
+        TextView status = text("", 13, SUBTEXT, false);
+        status.setGravity(Gravity.CENTER);
+        status.setPadding(dp(8), dp(10), dp(8), 0);
+        statusLines.add(status);
+        root.addView(status, matchWrap());
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setBackgroundColor(BG);
+        scroll.addView(root, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return scroll;
+    }
+
+    private TextView setupTitle(String t) {
+        TextView v = text(t, 20, TEXT, true);
+        v.setPadding(0, 0, 0, dp(6));
+        return v;
+    }
+
+    private TextView setupText(String t) {
+        TextView v = text(t, 15, SUBTEXT, false);
+        v.setPadding(0, dp(2), 0, dp(8));
+        v.setLineSpacing(0, 1.15f);
+        return v;
+    }
+
+    private TextView setupCheck(boolean ok, String t) {
+        TextView v = text((ok ? "✓  " : "•  ") + t, 15, ok ? GOOD : WARN, true);
+        v.setPadding(0, dp(4), 0, dp(8));
+        return v;
+    }
+
+    private void addSetupButton(LinearLayout body, TextView b) {
+        LinearLayout.LayoutParams lp = matchWrap();
+        lp.setMargins(0, dp(4), 0, dp(4));
+        body.addView(b, lp);
+    }
+
+    /** Fills in the current step. Returns true when the step has what it needs. */
+    private boolean setupBody(LinearLayout body) {
+        boolean wide = getResources().getConfiguration().screenWidthDp
+                >= getResources().getConfiguration().screenHeightDp * 1.25f;
+        switch (setupStep) {
+            case 0: {
+                body.addView(setupTitle("Welcome!"));
+                body.addView(setupText("This app starts your 3DS games either normally on the Thor, or with "
+                        + "the top screen in your XR glasses (in 3D) and the touch screen on the Thor's lower "
+                        + "screen.\n\nIt'll ask for:\n"
+                        + "  1. Azahar's folder\n  2. Your games folder\n  3. The Thor's screens\n"
+                        + "  4. How the glasses show the game\n  5. 3D depth and sharpness\n"
+                        + "  6. A button to apply depth changes mid-game\n  7. Game sounds\n"
+                        + "  8. Which mode to start in\n\n"
+                        + "Takes about a minute. Everything can be changed later in Settings (the cog)."));
+                return true;
+            }
+            case 1: {
+                body.addView(setupTitle("1. Azahar's folder"));
+                boolean ok = hasFolderAccess();
+                body.addView(setupCheck(ok, ok ? "Using " + prettyFolder(treeUri()) : "Not chosen yet"));
+                body.addView(setupText("This is the folder Azahar keeps its settings and saves in (it has a "
+                        + "\"config\" folder inside). It's the one shown in Azahar > Options > Select User "
+                        + "Folder. The app needs it to switch Azahar between 2D and the glasses."));
+                TextView pick = smallButton(ok ? "Choose a different folder" : "Choose Azahar's folder");
+                pick.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { pickFolder(); }
+                });
+                addSetupButton(body, pick);
+                if (!ok) {
+                    body.addView(setupText("Without it the app can't change Azahar's settings, so most "
+                            + "things won't work."));
+                }
+                return ok;
+            }
+            case 2: {
+                body.addView(setupTitle("2. Your games"));
+                List<Uri> folders = gameFolders();
+                int n = games == null ? 0 : games.size();
+                if (folders.isEmpty()) {
+                    body.addView(setupCheck(false, "No games folder yet"));
+                } else if (scanning) {
+                    body.addView(setupCheck(true, folders.size() + (folders.size() == 1 ? " folder" : " folders")
+                            + " added. Looking for games…"));
+                } else {
+                    body.addView(setupCheck(n > 0, n + (n == 1 ? " game" : " games") + " found in "
+                            + folders.size() + (folders.size() == 1 ? " folder" : " folders")));
+                }
+                for (Uri f : folders) body.addView(setupText("    " + prettyFolder(f)));
+                body.addView(setupText("Pick the folder with your .3ds / .cci / .cxi / .3dsx files. "
+                        + "Subfolders are included, and you can add more than one."));
+                TextView add = smallButton(folders.isEmpty() ? "Choose games folder" : "Add another folder");
+                add.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { pickGamesFolder(); }
+                });
+                addSetupButton(body, add);
+                return !folders.isEmpty();
+            }
+            case 3: {
+                body.addView(setupTitle("3. The Thor's screens"));
+                ScreenState st = screenState();
+                String saved = prefs.getString(KEY_LOWER_NAME, null);
+                boolean lowerOk = st.lower != null;
+                body.addView(setupCheck(lowerOk, lowerOk
+                        ? "Lower screen: " + st.lower.getName() + (saved == null ? " (found automatically)" : "")
+                        : "The lower screen isn't showing up right now"));
+                body.addView(setupCheck(st.glasses != null, st.glasses == null
+                        ? "Glasses not plugged in (that's fine for now)"
+                        : "Glasses plugged in" + (st.glasses3d ? ", in 3D mode" : ", in 2D mode")));
+                TextView pick = smallButton("Pick the lower screen myself");
+                pick.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { chooseLowerScreen(null, true); }
+                });
+                addSetupButton(body, pick);
+                body.addView(setupText("For glasses play, two Thor settings matter:\n"
+                        + "  •  Thor Settings > Video Output > \"Turn off handheld console's screen\" must be "
+                        + "OFF, or the lower screen goes dark when the glasses are plugged in.\n"
+                        + "  •  AYN menu > Focus Mode decides which screen gets the controller. Auto works: "
+                        + "the app hands the controls back to the game after you use it."));
+                return lowerOk;
+            }
+            case 4: {
+                body.addView(setupTitle("4. How the glasses show the game"));
+                boolean stereo = prefs.getInt(KEY_STEREO, 1) == 1;
+                boolean both = prefs.getInt(KEY_GLASSES_LAYOUT, AzaharConfig.GLASSES_FULL) == AzaharConfig.GLASSES_BOTH;
+                body.addView(section("Picture"));
+                LinearLayout pic = new LinearLayout(this);
+                View on = optionCard(Preview.STEREO, "3D", "Glasses in 3D mode (double-press R1)");
+                View off = optionCard(Preview.FLAT, "Flat", "No 3D effect, glasses in normal mode");
+                on.setBackground(cardBackground(stereo ? ACCENT_3D : BORDER, stereo ? 3 : 2));
+                off.setBackground(cardBackground(!stereo ? ACCENT_3D : BORDER, !stereo ? 3 : 2));
+                on.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { setGlassesChoice(KEY_STEREO, 1); buildUi(); }
+                });
+                off.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { setGlassesChoice(KEY_STEREO, 0); buildUi(); }
+                });
+                addPair(pic, on, off, wide);
+                body.addView(pic, matchWrap());
+                body.addView(section("Layout (glasses, and the Thor's top screen in 2D)"));
+                LinearLayout lay = new LinearLayout(this);
+                View full = optionCard(Preview.FULL, "Full Screen", "Only the top screen");
+                View two = optionCard(Preview.BOTH, "Both Screens", "Big top screen, small bottom screen");
+                full.setBackground(cardBackground(!both ? ACCENT_3D : BORDER, !both ? 3 : 2));
+                two.setBackground(cardBackground(both ? ACCENT_3D : BORDER, both ? 3 : 2));
+                full.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        setGlassesChoice(KEY_GLASSES_LAYOUT, AzaharConfig.GLASSES_FULL);
+                        buildUi();
+                    }
+                });
+                two.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        setGlassesChoice(KEY_GLASSES_LAYOUT, AzaharConfig.GLASSES_BOTH);
+                        buildUi();
+                    }
+                });
+                addPair(lay, full, two, wide);
+                body.addView(lay, matchWrap());
+                return true;
+            }
+            case 5: {
+                body.addView(setupTitle("5. 3D depth and sharpness"));
+                body.addView(setupText("Depth is how strong the 3D effect is (100% is a 3DS with its slider "
+                        + "all the way up; you can go higher). You can change it mid-game from the home page."));
+                body.addView(depthRow(), matchWrap());
+                setDepthUi(prefs.getInt(KEY_DEPTH, DEFAULT_DEPTH), null);
+                body.addView(setupText("Resolution: higher looks sharper but works the Thor harder. "
+                        + "3x is a good start with the glasses, 4x on the Thor's own screens."));
+                LinearLayout res = new LinearLayout(this);
+                TextView r3 = smallButton("Glasses: " + Screens.resolutionLabel(prefs.getInt(KEY_RES_3D, DEFAULT_RES_3D)));
+                r3.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { chooseResolution(true); }
+                });
+                TextView r2 = smallButton("Thor 2D: " + Screens.resolutionLabel(prefs.getInt(KEY_RES_2D, DEFAULT_RES_2D)));
+                r2.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { chooseResolution(false); }
+                });
+                addPair(res, r3, r2, true);
+                body.addView(res, matchWrap());
+                return true;
+            }
+            case 6: {
+                body.addView(setupTitle("6. Refresh button"));
+                int key = prefs.getInt(KEY_REFRESH_KEY, -1);
+                body.addView(setupCheck(key > 0, key > 0 ? "Refresh button: " + keyName(key) : "No refresh button yet"));
+                body.addView(setupText("Azahar only picks up a new depth when it refreshes its settings. Pick a "
+                        + "Thor button your games don't use (L3 or R3 work well): in glasses mode, pressing it "
+                        + "applies the depth slider instantly. In 2D it goes back to doing nothing special."));
+                TextView choose = smallButton(key > 0 ? "Choose a different button" : "Choose a button");
+                choose.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { captureRefreshKey(); }
+                });
+                addSetupButton(body, choose);
+                if (key > 0) {
+                    TextView none = smallButton("Don't use a refresh button");
+                    none.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View v) { setRefreshKey(-1); }
+                    });
+                    addSetupButton(body, none);
+                }
+                final boolean give = prefs.getBoolean(KEY_RETURN_CONTROLS, true);
+                TextView giveBack = smallButton("Give the controls back to the game after moving the slider: "
+                        + (give ? "ON" : "OFF"));
+                giveBack.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        prefs.edit().putBoolean(KEY_RETURN_CONTROLS, !give).apply();
+                        buildUi();
+                    }
+                });
+                addSetupButton(body, giveBack);
+                return key > 0;
+            }
+            case 7: {
+                body.addView(setupTitle("7. Game sounds"));
+                final boolean on = prefs.getBoolean(KEY_SOUNDS, true);
+                body.addView(setupText("Like the 3DS menu, selecting a game can play its jingle (read from the "
+                        + "game file). You can also point to a folder of your own sound files, like the ones "
+                        + "you set up for iiSU: a file named after the game plays instead."));
+                TextView toggle = smallButton("Sound when a game is selected: " + (on ? "ON" : "OFF"));
+                toggle.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        prefs.edit().putBoolean(KEY_SOUNDS, !on).apply();
+                        buildUi();
+                    }
+                });
+                addSetupButton(body, toggle);
+                String sf = prefs.getString(KEY_SOUNDS_FOLDER, null);
+                TextView folder = smallButton(sf == null ? "Choose a sounds folder (optional)"
+                        : "Sounds folder: " + prettyFolder(Uri.parse(sf)));
+                folder.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) { soundsFolderMenu(); }
+                });
+                addSetupButton(body, folder);
+                return true;
+            }
+            case 8: {
+                body.addView(setupTitle("8. Start in…"));
+                AzaharConfig.Mode mode = currentMode();
+                boolean is3d = mode == AzaharConfig.Mode.MODE_3D;
+                boolean is2d = mode == AzaharConfig.Mode.MODE_2D;
+                body.addView(setupText("The 2D | glasses toggle on the home page switches this any time. "
+                        + "Switching closes Azahar if it's open."));
+                LinearLayout row = new LinearLayout(this);
+                View twoD = modeCard("2D", "Normal Thor play: top and touch screens on the Thor", ACCENT_2D, is2d);
+                View glasses = modeCard("Glasses", "Top screen in the glasses, touch screen on the Thor", ACCENT_3D, is3d);
+                twoD.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        if (!hasFolderAccess()) { setupStep = 1; buildUi(); return; }
+                        switchTo2D();
+                        buildUi();
+                    }
+                });
+                glasses.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        if (!hasFolderAccess()) { setupStep = 1; buildUi(); return; }
+                        switchTo3D();
+                        buildUi();
+                    }
+                });
+                addPair(row, twoD, glasses, wide);
+                body.addView(row, matchWrap());
+                return is2d || is3d;
+            }
+            default: {
+                body.addView(setupTitle("You're all set"));
+                int key = prefs.getInt(KEY_REFRESH_KEY, -1);
+                StringBuilder sb = new StringBuilder();
+                sb.append("Azahar folder: ").append(hasFolderAccess() ? prettyFolder(treeUri()) : "not chosen").append('\n');
+                sb.append("Games: ").append(games == null ? 0 : games.size()).append('\n');
+                sb.append("Glasses: ").append(prefs.getInt(KEY_STEREO, 1) == 1 ? "3D" : "Flat").append(", ")
+                        .append(prefs.getInt(KEY_GLASSES_LAYOUT, 0) == AzaharConfig.GLASSES_BOTH ? "Both Screens" : "Full Screen")
+                        .append(", depth ").append(prefs.getInt(KEY_DEPTH, DEFAULT_DEPTH)).append("%\n");
+                sb.append("Refresh button: ").append(key > 0 ? keyName(key) : "none").append('\n');
+                AzaharConfig.Mode mode = currentMode();
+                sb.append("Mode: ").append(mode == AzaharConfig.Mode.MODE_3D ? "Glasses"
+                        : mode == AzaharConfig.Mode.MODE_2D ? "2D" : "not set");
+                body.addView(setupText(sb.toString()));
+                body.addView(setupText("Playing with the glasses:\n"
+                        + "  1. Plug the glasses in and double-press R1 for 3D (the app waits for it).\n"
+                        + "  2. Pick a game on the home page: it opens on the lower screen.\n"
+                        + "  3. To change depth mid-game, move the slider, then press "
+                        + (key > 0 ? keyName(key) : "your refresh button") + ".\n\n"
+                        + "Press Start (or the cog) any time for Settings."));
+                return true;
+            }
+        }
+    }
+
+    /** A big card for the start-mode step. */
+    private View modeCard(String titleText, String desc, int accent, boolean selected) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER);
+        card.setFocusable(true);
+        card.setClickable(true);
+        card.setPadding(dp(14), dp(14), dp(14), dp(14));
+        if (titleText.equals("Glasses")) {
+            GlassesIcon icon = new GlassesIcon(this);
+            icon.setColor(selected ? accent : TEXT);
+            card.addView(icon, new LinearLayout.LayoutParams(dp(90), dp(46)));
+        } else {
+            card.addView(text("2D", 30, selected ? accent : TEXT, true), wrap());
+        }
+        TextView t = text(titleText + (selected ? "  (now)" : ""), 17, TEXT, true);
+        t.setPadding(0, dp(6), 0, 0);
+        card.addView(t, wrap());
+        TextView d = text(desc, 12, SUBTEXT, false);
+        d.setGravity(Gravity.CENTER);
+        card.addView(d, wrap());
+        card.setBackground(cardBackground(selected ? accent : BORDER, selected ? 3 : 2));
+        return card;
     }
 
     private View depthRow() {
@@ -912,7 +1350,19 @@ public class MainActivity extends Activity {
         return depthBars.isEmpty() ? prefs.getInt(KEY_DEPTH, DEFAULT_DEPTH) : depthBars.get(0).getProgress();
     }
 
+    private final Runnable rebuildSetup = new Runnable() {
+        @Override public void run() {
+            if (showingSetup) buildUi();
+        }
+    };
+
     private void refreshButtons() {
+        if (showingSetup) {
+            // Something changed during Getting started (a folder, a choice): redraw the step.
+            ui.removeCallbacks(rebuildSetup);
+            ui.post(rebuildSetup);
+            return;
+        }
         if (!showingSettings) return;
         Uri tree = treeUri();
         folderButton.setText("Azahar folder: " + (tree == null ? "Not set" : prettyFolder(tree)));
