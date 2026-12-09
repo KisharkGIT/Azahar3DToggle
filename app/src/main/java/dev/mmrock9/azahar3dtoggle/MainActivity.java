@@ -453,7 +453,7 @@ public class MainActivity extends Activity {
         root.setBackgroundColor(BG);
         root.setPadding(dp(16), dp(10), dp(16), dp(8));
 
-        // Top bar: [2D]  title / subtitle  [update] [refresh] [cog]
+        // Top bar: [2D]  title / subtitle  [update] [replays] [refresh] [cog]
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
@@ -507,6 +507,16 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams up = wrap();
         up.setMargins(dp(4), 0, dp(4), 0);
         bar.addView(update, up);
+
+        TextView replays = iconButton("📁");
+        replays.setContentDescription("Replays");
+        replays.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                blip(UiSounds.OPEN);
+                startActivity(new Intent(MainActivity.this, ReplayActivity.class));
+            }
+        });
+        bar.addView(replays, up);
 
         TextView rescan = iconButton("↻");
         rescan.setOnClickListener(new View.OnClickListener() {
